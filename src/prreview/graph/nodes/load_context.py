@@ -163,7 +163,7 @@ async def load_context(state: ReviewState, runtime: Runtime[ReviewContext]) -> d
             },
         },
     )
-    mode = "sast_only" if ctx.monthly_budget_exceeded else "full"
+    mode = "sast_only" if ctx.monthly_budget_exceeded or settings.llm_provider == "none" else "full"
     await ctx.recorder.run_updated(run_id, check_run_id=check_run_id, mode=mode, status="running")
     await ctx.recorder.audit(
         "review_started",

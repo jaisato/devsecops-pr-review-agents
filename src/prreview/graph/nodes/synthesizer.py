@@ -218,7 +218,11 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
     if errors:
         notes.append(f"{len(errors)} non-fatal issue(s) during the run (see run details); results may be partial.")
     if state.get("mode") == "sast_only":
-        notes.append("Monthly LLM budget reached: static analysis only.")
+        notes.append(
+            "LLM disabled by configuration: static analysis only (no AI security review or generated tests)."
+            if settings.llm_provider == "none"
+            else "Monthly LLM budget reached: static analysis only."
+        )
     if state.get("config_error"):
         notes.append("The repository configuration file is invalid; defaults were used.")
     scratch = state.get("scratchpad", {})

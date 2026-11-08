@@ -12,7 +12,8 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-LLMProvider = Literal["google_genai", "google_vertexai", "openai", "anthropic", "fake"]
+# "none" disables the LLM agents: reviews run static analysis and the sandbox only (offline local demo).
+LLMProvider = Literal["google_genai", "google_vertexai", "openai", "anthropic", "fake", "none"]
 
 DEV_ENVIRONMENTS = frozenset({"dev", "test"})
 # Shared secrets that authenticate inbound requests (GitHub webhooks, worker -> sandbox runner jobs).
