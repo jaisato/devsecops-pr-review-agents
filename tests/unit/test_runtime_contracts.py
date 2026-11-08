@@ -160,3 +160,14 @@ def test_runner_refuses_empty_or_published_secrets_outside_dev(secret):
         settings.require_strong_secret()
     RunnerSettings(_env_file=None, shared_secret=SecretStr(secret), environment="dev").require_strong_secret()  # type: ignore[call-arg]
     RunnerSettings(_env_file=None, shared_secret=SecretStr("a" * 64), environment="prod").require_strong_secret()  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("secret", ["dev-webhook-secret-change-me", "dev-sandbox-secret-change-me", "my-CHANGEME-1"])
+def test_template_placeholders_are_rejected_outside_dev(secret):
+    from prreview.config import InsecureConfigurationError, Settings
+
+    with pytest.raises(ValueError, match="publicly known development value"):
+        Settings(_env_file=None, environment="prod", github_webhook_secret=SecretStr(secret))  # type: ignore[call-arg]
+    runner = RunnerSettings(_env_file=None, shared_secret=SecretStr(secret), environment="prod")  # type: ignore[call-arg]
+    with pytest.raises(InsecureConfigurationError):
+        runner.require_strong_secret()

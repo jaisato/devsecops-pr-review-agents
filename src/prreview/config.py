@@ -23,6 +23,8 @@ KNOWN_WEAK_SECRETS = frozenset(
     {
         "dev-webhook-secret",
         "dev-sandbox-secret",
+        "dev-webhook-secret-change-me",
+        "dev-sandbox-secret-change-me",
         "change-me",
         "change-me-too",
         "changeme",
@@ -182,7 +184,9 @@ class Settings(BaseSettings):
 
 
 def _published(secret: SecretStr) -> bool:
-    return secret.get_secret_value().strip().lower() in KNOWN_WEAK_SECRETS
+    value = secret.get_secret_value().strip().lower()
+    # Any template placeholder ("...change-me...") counts, not only the values listed today.
+    return value in KNOWN_WEAK_SECRETS or "change-me" in value or "changeme" in value
 
 
 def _secret_advice(names: list[str], problem: str) -> str:
