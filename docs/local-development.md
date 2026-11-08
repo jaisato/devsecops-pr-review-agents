@@ -105,7 +105,7 @@ simulator sends a signed `pull_request.opened` webhook to the api.
 ```text
 $ make demo CASE=py-sqli-001
 docker compose -f docker-compose.dev.yml exec -T github-sim prreview demo open py-sqli-001
-Opened sim-org/py-sqli-001#1 (head 3c1f0d2): Add customer search endpoint for the support dashboard
+Opened sim-org/py-sqli-001#1 (head 932a605): Add customer search endpoint for the support dashboard
 Webhook pull_request.opened -> HTTP 202 queued
 Waiting for the review (timeout 600 s)...
   waiting for the app to create its check run...
@@ -114,10 +114,10 @@ Waiting for the review (timeout 600 s)...
 Result for sim-org/py-sqli-001#1
   check run    : completed / neutral - 1 finding(s) on the changed lines
   annotations  : 1
-    - app/customers.py:18 [high] ...
+    - app/customers.py:19 [high] sqlalchemy-execute-raw-query: Avoiding SQL string concatenation: untrusted input concatena...
   review       : COMMENTED by devsecops-pr-review[bot] with 1 inline comment(s)
   pull request : http://localhost:9000/sim-org/py-sqli-001/pull/1
-  run details  : http://localhost:8000/runs/run_...
+  run details  : http://localhost:8000/runs/run_8d245f740dff403ab6dac7d0
 ```
 
 With `PRREVIEW_LLM_PROVIDER=none` the review is produced by the deterministic layers only (Bandit, Opengrep
@@ -290,7 +290,7 @@ Then set `PRREVIEW_RUNNER_ALLOW_RUNC=false` in `.env` so the runner refuses to s
 | Symptom | Cause and fix |
 |---|---|
 | `Bind for 127.0.0.1:8000 failed: port is already allocated` | Another process uses the port: set `PRREVIEW_API_PORT` (or `PRREVIEW_SIM_PORT`, `POSTGRES_PORT`) and the matching URL in `.env`. |
-| `network prreview-sandbox-egress was found but has incorrect label` or `Pool overlaps with other one on this address space` | A network with that name or subnet (`172.30.0.0/24`) exists outside this project, e.g. created by hand for `make test-docker`: `docker network rm prreview-sandbox-egress` (stop whatever uses it first). |
+| `network prreview-sandbox-egress was found but has incorrect label` or `Pool overlaps with other one on this address space` | Every network of the stack has a fixed subnet inside `172.30.0.0/16` (sandbox `172.30.0.0/24`, default `172.30.1.0/24`, outbound `172.30.2.0/24`), so Docker never hands that range to the stack itself. The error means another network already uses it, e.g. one created by hand for `make test-docker` or another project's network that Docker placed in `172.30.0.0/16`: find it with `docker network inspect $(docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'` and remove it (stop whatever uses it first). |
 | `runner` unhealthy, `Permission denied` on `/var/run/docker.sock` in `docker compose logs runner` | `DOCKER_GID` is not the group that owns the socket as containers see it: `docker run --rm -v /var/run/docker.sock:/s alpine stat -c %g /s` prints it. |
 | `runner` exits with `container runtime 'runsc' is not available` | `PRREVIEW_RUNNER_ALLOW_RUNC=false` without gVisor: install runsc or allow the fallback. |
 | Worker logs `Permission denied` for `secrets/...` | `PRREVIEW_UID`/`PRREVIEW_GID` do not own the key. With rootless Docker, uid 0 in containers is your user: set both to `0`. |
