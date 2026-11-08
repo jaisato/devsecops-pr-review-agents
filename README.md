@@ -122,7 +122,7 @@ SAST-only degradation, size limits, coalescing of queued reviews.
 ## Compliance by design
 EU AI Act Art. 9-15 and 50 and CRA Annex I/reporting are mapped to concrete code and evidence in
 [docs/compliance-eu.md](docs/compliance-eu.md): hash-chained append-only audit log, approval gate and kill switches,
-published accuracy and red-team metrics, AI-generated content marking, SBOMs, signed images and provenance.
+published accuracy and red-team metrics, AI-generated content marking, SBOMs per image, and keyless signatures plus build provenance once the repository is public (both are gated on visibility so a private repository never writes to the public Rekor log).
 
 ## Run it
 ```bash
@@ -137,7 +137,7 @@ npx smee-client --url https://smee.io/<channel> --target http://localhost:8000/w
 - Production: [infra/](infra/) (Terraform + cloud-init for Hetzner, Coolify compose) and [docs/runbooks/](docs/runbooks/).
 - Repository configuration: `.github/devsecops-review.yml`, always read from the base branch - see
   [.github/devsecops-review.yml](.github/devsecops-review.yml).
-- Operator CLI: `prreview allowlist <account> --quota 20`, `prreview kill-switch on|off|status`, `prreview audit-verify`.
+- Operator CLI: `prreview allowlist <account> --quota 20`, `prreview kill-switch on|off|status`, `prreview audit-verify [--anchor FILE]`, `prreview audit-anchor`, `prreview purge --dry-run`.
 
 ## Repository layout
 `src/prreview/` (graph, agents, tools, sandbox, GitHub, persistence, queue, API, evals) · `sandbox_images/` ·

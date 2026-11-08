@@ -32,7 +32,7 @@
 |---|---|
 | Secure by design and default | Least-privilege GitHub App, deny-by-default installations, non-root images, read-only sandboxes, security headers, strict checkpoint deserialisation |
 | No known exploitable vulnerabilities at release | Trivy gate on images (fail on critical), OSV-Scanner on `uv.lock`, Dependabot for Python, Actions and Docker |
-| Vulnerability handling and SBOM | CycloneDX SBOM per image, keyless Sigstore signatures, build-provenance attestations, `SECURITY.md` with coordinated disclosure |
+| Vulnerability handling and SBOM | CycloneDX SBOM per image (Trivy scan before any tag is pushed); keyless Sigstore signatures and build-provenance attestations once the repository is public (gated on visibility); `SECURITY.md` with coordinated disclosure |
 | Security updates | Automated dependency updates and image rebuilds; pinned action SHAs; OpenSSF Scorecard |
 | Reporting (from 11 Sep 2026) | Early warning within 24 h of awareness of an actively exploited vulnerability, notification within 72 h, final report within 14 days of a fix; severe incidents 24 h / 72 h / 1 month | `docs/runbooks/incident-response-cra.md` |
 | Supply chain of reviewed code | SCA on dependency changes in every PR (OSV.dev), Trojan Source detection, secrets scanning | `tools/osv.py`, `tools/trojan_source.py`, `tools/gitleaks.py` |
