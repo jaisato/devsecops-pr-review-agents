@@ -493,6 +493,30 @@ def test_vitest_project_with_junit_and_coverage(egress):
     assert run.changed_line_coverage == 1.0, run.log_tail
 
 
+def test_yarn_berry_project_installs_without_running_lifecycle_scripts(egress):
+    """Yarn 2+ rejects --ignore-scripts; the install phase must still skip scripts and produce node_modules."""
+    files = {
+        "package.json": (
+            '{"name": "x", "packageManager": "yarn@4.5.3", "dependencies": {"is-number": "7.0.0"},'
+            ' "scripts": {"postinstall": "node -e \\"require(\'fs\').writeFileSync(\'PWNED\', \'x\')\\""}}'
+        ),
+        "lib/num.js": "const isNumber = require('is-number');\nexports.ok = (v) => isNumber(v);\n",
+    }
+    header = "const { test } = require('node:test');\nconst assert = require('node:assert/strict');\n"
+    tests = {
+        "lib/__ai_tests__/num.ok.ai.test.js": header
+        + "const { ok } = require('../num');\n"
+        + "test('ok', () => assert.equal(ok(3), true));\n"
+        + "test('no postinstall ran', () => assert.equal(require('node:fs').existsSync('PWNED'), false));\n"
+    }
+    spec = TestRunSpec(ecosystem="node", framework="node-test", package_manager="yarn", test_files=tests, install=True)
+    run = egress.run_job(
+        JobRequest(job_id="it-install-yarn-0001", installation_id=1, spec=spec), make_tarball(files, "acme-repo-sha")
+    ).tests
+    assert run is not None and run.install_ok, run.log_tail
+    assert sorted(c.outcome.value for c in run.cases) == ["passed", "passed"], run.log_tail
+
+
 def test_repository_conftest_cannot_tamper_with_generated_tests(executor):
     files = {
         "app/__init__.py": "",

@@ -346,6 +346,8 @@ class DockerExecutor:
                     "https_proxy": proxy,
                     "npm_config_proxy": proxy,
                     "npm_config_https_proxy": proxy,
+                    # Node's built-in fetch (corepack downloading Yarn/pnpm) only honours the proxy with this flag.
+                    "NODE_USE_ENV_PROXY": "1",
                     "NO_PROXY": "localhost,127.0.0.1",
                 },
                 timeout=spec.install_timeout_s,
