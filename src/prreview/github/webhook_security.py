@@ -11,6 +11,10 @@ def sign(secret: str, body: bytes) -> str:
 
 
 def verify_signature(secret: str, body: bytes, header: str | None) -> bool:
-    if not header or not header.startswith("sha256="):
+    """Constant-time check over bytes; an empty secret never authenticates anything."""
+    if not secret or not header or not header.startswith("sha256="):
         return False
-    return hmac.compare_digest(sign(secret, body), header.strip())
+    # Starlette decodes header bytes as latin-1, so attacker-chosen headers can hold non-ASCII text, which
+    # ``hmac.compare_digest`` rejects with TypeError when given ``str``.
+    received = header.strip().encode("utf-8", errors="replace")
+    return hmac.compare_digest(sign(secret, body).encode("ascii"), received)

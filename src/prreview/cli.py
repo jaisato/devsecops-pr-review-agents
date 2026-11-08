@@ -33,6 +33,7 @@ def _worker(args: argparse.Namespace) -> int:
 
     settings = get_settings()
     configure_logging(settings.log_level, json=settings.environment != "dev")
+    settings.require_secrets("sandbox_shared_secret")
     init_error_tracking(settings, "worker")
 
     async def run() -> None:

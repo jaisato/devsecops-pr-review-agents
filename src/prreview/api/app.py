@@ -14,8 +14,10 @@ from sqlalchemy import text
 from prreview import __version__
 from prreview.api import dashboard, webhooks
 from prreview.config import Settings, get_settings
-from prreview.logging import configure_logging
+from prreview.logging import configure_logging, get_logger
 from prreview.observability.errors import init_error_tracking
+
+log = get_logger(__name__)
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -65,6 +67,9 @@ def create_app(
             await engine.dispose()
 
     configure_logging(settings.log_level, json=settings.environment != "dev")
+    settings.require_secrets("github_webhook_secret")
+    if not settings.github_webhook_secret.get_secret_value():
+        log.warning("webhook_secret_not_set", effect="every webhook delivery is rejected")
     init_error_tracking(settings, "api")
     app = FastAPI(
         title="DevSecOps multi-agent PR reviewer",
