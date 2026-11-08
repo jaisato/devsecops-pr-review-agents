@@ -243,3 +243,17 @@ async def test_server_error_is_not_retried_into_a_duplicate_review(settings):
     with pytest.raises(RequestFailed):
         await _approve(graph, ctx, settings, result, "run-gr9b")
     assert len(attempts) == 1 and gh.reviews == []
+
+
+# --------------------------------------------------------------------------- gr11
+
+
+async def test_disabled_security_agent_sends_no_code_for_review(settings):
+    gh, llm = scenario_github(config="agents:\n  security: false\n  tests: false\n"), sqli_llm()
+    ctx, graph, _ = _build(settings, gh, llm)
+    result = await run_review(graph, ctx, Tracing(settings), run_id="run-gr11", pr=PR)
+
+    assert {c["task"] for c in llm.calls} <= {"summary"}
+    assert result["status"] == "completed"
+    assert any(f.tool == "bandit" for f in result["final_findings"]), "static analysis still runs"
+    assert "agents.security: false" in gh.reviews[0]["body"]

@@ -19,6 +19,7 @@ from prreview.llm.client import LLMError
 from prreview.llm.prompts import render
 from prreview.llm.schemas import DiffTriage
 from prreview.logging import get_logger
+from prreview.repo_config import RepoConfig
 
 log = get_logger(__name__)
 MAX_DIFF_CHARS = 60_000
@@ -67,7 +68,9 @@ async def diff_analyzer(state: ReviewState, runtime: Runtime[ReviewContext]) -> 
     pr = state["pr"]
     symbols, hotspots, errors = analyze_files(state)
     update: dict[str, Any] = {"changed_symbols": symbols, "hotspots": hotspots, "errors": errors}
-    if state.get("mode") == "sast_only" or not symbols:
+    # Triage only serves the AI security review; with the agent disabled no code goes to the LLM here.
+    security_enabled = (state.get("config") or RepoConfig()).agents.security
+    if state.get("mode") == "sast_only" or not symbols or not security_enabled:
         update["scratchpad"] = {"intent": pr.title, "risk": {}}
         return update
 

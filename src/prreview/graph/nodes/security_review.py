@@ -29,6 +29,7 @@ from prreview.llm.client import LLMError
 from prreview.llm.prompts import numbered, render
 from prreview.llm.schemas import LLMFinding, SecurityReviewOutput
 from prreview.logging import get_logger
+from prreview.repo_config import RepoConfig
 
 log = get_logger(__name__)
 
@@ -116,7 +117,7 @@ async def _suppressed(runtime: Runtime[ReviewContext], repo_id: int) -> list[str
 
 
 async def plan_security(state: ReviewState, runtime: Runtime[ReviewContext]) -> dict[str, Any]:
-    if state.get("mode") == "sast_only":
+    if state.get("mode") == "sast_only" or not (state.get("config") or RepoConfig()).agents.security:
         return {"security_groups": []}
     max_groups = runtime.context.settings.max_security_groups
     groups, skipped = plan_groups(state, max_groups)

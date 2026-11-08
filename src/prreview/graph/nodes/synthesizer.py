@@ -194,6 +194,11 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             f"Text addressed to AI reviewers was found in {where}. It was treated as data, and the agents' "
             "judgements that would lower risk were disregarded for this review."
         )
+    if not config.agents.security:
+        notes.append(
+            "The AI security agent is disabled by the repository configuration (agents.security: false); "
+            "security findings come from the static analysis tools only."
+        )
     gaps = [str(g) for g in scratch.get("coverage_gaps", [])]
     if gaps:
         listed = "; ".join(gaps[:MAX_GAPS_LISTED])
