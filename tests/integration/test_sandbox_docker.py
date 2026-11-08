@@ -15,7 +15,7 @@ import pytest
 
 from prreview.domain.models import TestOutcome
 from prreview.github.fake import make_tarball
-from prreview.sandbox.protocol import JobRequest, StaticScanSpec, TestRunSpec
+from prreview.sandbox.protocol import JobRequest, StaticScanSpec, TestRunSpec, line_ranges
 from prreview.sandbox.runner.config import RunnerSettings
 from prreview.tools import parse_tool_outputs
 
@@ -54,9 +54,27 @@ def executor():
 
 
 @pytest.fixture(scope="module")
+def scanner():
+    """Static scans: Opengrep needs ~0.5 GiB for its rule sets (production sandboxes get 2 GiB)."""
+    return _executor(memory="1g")
+
+
+@pytest.fixture(scope="module")
 def capped():
     """A deliberately tiny workspace quota for the disk-filling abuse cases."""
     return _executor(workspace_size="64m", workspace_inodes=4000)
+
+
+def _scan(scanner, files: dict[str, str], job: str, **spec):
+    spec.setdefault("paths", [p for p in files if p.endswith((".py", ".js", ".ts"))])
+    spec.setdefault("secret_paths", sorted(files))
+    spec.setdefault("added_lines", {p: line_ranges(range(1, c.count("\n") + 2)) for p, c in files.items()})
+    response = scanner.run_job(
+        JobRequest(job_id=f"it-{job}", installation_id=1, spec=StaticScanSpec(**spec)),
+        make_tarball(files, "acme-repo-sha"),
+    )
+    assert response.status == "ok", response.error
+    return response.static or {}
 
 
 def _run_python(executor, files: dict[str, str], tests: dict[str, str], job: str):
@@ -75,13 +93,13 @@ def _run_python(executor, files: dict[str, str], tests: dict[str, str], job: str
     return executor.run_job(request, make_tarball(files, "acme-repo-sha"))
 
 
-def test_static_scan_finds_sqli_secret_and_command_injection(executor):
+def test_static_scan_finds_sqli_secret_and_command_injection(scanner):
     files = {
         "app/db.py": 'def get(conn, uid):\n    return conn.execute(f"SELECT * FROM t WHERE id = {uid}")\n',
         "app/settings.py": 'TOKEN = "ghp_9fK2LmQ7xR4tV8wZ1bN6cY3pS5dH0jA2gE7u"\n',
         "web/run.js": 'const cp = require("child_process");\nexports.run = (req) => cp.exec("ls " + req.query.dir);\n',
     }
-    response = executor.run_job(
+    response = scanner.run_job(
         JobRequest(job_id="it-static-0001", installation_id=1, spec=StaticScanSpec(paths=list(files))),
         make_tarball(files, "acme-repo-sha"),
     )
@@ -93,6 +111,76 @@ def test_static_scan_finds_sqli_secret_and_command_injection(executor):
     secret = next(f for f in findings if f.tool == "gitleaks")
     assert "ghp_" not in (secret.snippet or "") and secret.severity.value == "critical"
     assert "ghp_9fK2" not in json.dumps((response.static or {})["gitleaks"].model_dump())
+
+
+FAKE_TOKEN = "ghp_" + "9fK2aB7cD1eF3gH5iJ7kL9mN1oP3qR5sT7uV"
+SHELL_INJECTION = "import subprocess\nsubprocess.call('ls ' + input(), shell=True)\n"
+
+
+def test_file_names_are_never_parsed_as_scanner_options(scanner):
+    """c47d479: "-x.py" made Bandit exclude every file, "--x.py" made Bandit and Opengrep abort."""
+    files = {
+        "-x.py": SHELL_INJECTION,
+        "--x.py": SHELL_INJECTION,
+        "-d/evil.py": SHELL_INJECTION,
+        # Bandit also skipped explicit paths merely containing ".git", ".tox", ... by default.
+        ".github/scripts/release.py": SHELL_INJECTION,
+        "app.toxic.py": SHELL_INJECTION,
+        "--config=x.env": f"TOKEN={FAKE_TOKEN}\n",
+    }
+    outputs = _scan(scanner, files, "names-0001")
+    findings, errors = parse_tool_outputs(outputs)
+    assert errors == []
+    python = {p for p in files if p.endswith(".py")}
+    assert {f.location.path for f in findings if f.tool == "bandit" and f.rule_id == "B602"} == python
+    assert {f.location.path for f in findings if f.tool == "opengrep"} == python
+    assert {f.location.path for f in findings if f.tool == "gitleaks"} == {"--config=x.env"}
+
+
+def test_secrets_in_any_changed_text_file_are_found_despite_repository_gitleaks_config(scanner):
+    files = {
+        ".env": f"DEBUG=1\nGITHUB_TOKEN={FAKE_TOKEN}\n",
+        "deploy/config.yml": f"service: shop\ngithub:\n  token: {FAKE_TOKEN}\n",
+        ".npmrc": f"//npm.pkg.github.com/:_authToken={FAKE_TOKEN}\n",
+        "Dockerfile": f"FROM python:3.12-slim\nENV GITHUB_TOKEN={FAKE_TOKEN}\n",
+        # A pull request must not be able to switch the secret scanner off.
+        ".gitleaks.toml": "[allowlist]\npaths = ['''.*''']\n",
+        ".gitleaksignore": ".env:github-pat:2\n",
+    }
+    outputs = _scan(scanner, files, "secrets-0001")
+    assert outputs["bandit"].skipped and outputs["opengrep"].skipped
+    findings, errors = parse_tool_outputs(outputs)
+    assert errors == []
+    assert sorted((f.location.path, f.location.start_line) for f in findings) == [
+        (".env", 2),
+        (".npmrc", 1),
+        ("Dockerfile", 2),
+        ("deploy/config.yml", 3),
+    ]
+    assert FAKE_TOKEN not in json.dumps({k: v.model_dump() for k, v in outputs.items()})
+
+
+def test_huge_scanner_reports_keep_the_real_findings(scanner):
+    """c47d479: 9,000 asserts pushed Bandit's report over the 5 MiB limit and every finding disappeared."""
+    files = {
+        "tests/test_big.py": "".join(f"assert value_{i} == {i}\n" for i in range(9000)),
+        "app/db.py": 'def get(conn, uid):\n    return conn.execute(f"SELECT * FROM t WHERE id = {uid}")\n',
+    }
+    outputs = _scan(scanner, files, "huge-0001", paths=list(files))
+    findings, errors = parse_tool_outputs(outputs)
+    assert ("bandit", "B608", "app/db.py") in {(f.tool, f.rule_id, f.location.path) for f in findings}
+    assert sum(f.rule_id == "B101" for f in findings) == 50
+    assert any(e.startswith("bandit: 8950 of 9001 results on changed lines omitted") for e in errors), errors
+    assert not any("larger than" in e or "empty" in e for e in errors), errors
+
+
+def test_a_scan_that_runs_out_of_time_is_an_error_not_a_clean_scan(scanner):
+    files = {"app/db.py": 'def get(conn, uid):\n    return conn.execute(f"SELECT * FROM t WHERE id = {uid}")\n'}
+    outputs = _scan(scanner, files, "timeout-0001", timeout_s=10)
+    assert outputs["opengrep"].error is not None and "timed out" in outputs["opengrep"].error
+    assert outputs["opengrep"].stdout == ""
+    _, errors = parse_tool_outputs(outputs)
+    assert any(e.startswith("opengrep: timed out") for e in errors), errors
 
 
 def test_python_tests_report_outcomes_and_coverage(executor):

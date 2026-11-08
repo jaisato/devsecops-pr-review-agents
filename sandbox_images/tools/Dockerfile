@@ -34,8 +34,8 @@ RUN git clone --depth 1 --branch "${OPENGREP_RULES_REF}" https://github.com/open
  && rm -rf /tmp/rules
 
 COPY rules/ /opt/prreview/rules/custom/
-COPY static_scan.sh postprocess_gitleaks.py /opt/prreview/
-RUN chmod 0755 /opt/prreview/static_scan.sh \
+COPY static_scan.py gitleaks.toml /opt/prreview/
+RUN chmod 0644 /opt/prreview/static_scan.py /opt/prreview/gitleaks.toml \
  && useradd --uid 10001 --create-home --shell /usr/sbin/nologin sandbox \
  && mkdir -p /work && chown 10001:10001 /work
 

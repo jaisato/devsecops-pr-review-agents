@@ -10,6 +10,7 @@ from prreview.domain.owasp import normalize_cwe, owasp_for_cwes
 from prreview.sandbox.protocol import ToolOutput
 from prreview.tools import parse_tool_outputs
 from prreview.tools.bandit import parse_bandit
+from prreview.tools.common import strip_workspace
 from prreview.tools.gitleaks import parse_gitleaks
 from prreview.tools.opengrep import parse_opengrep
 from prreview.tools.osv import OSVClient, dependency_changes, parse_dependencies
@@ -136,6 +137,61 @@ def test_parse_tool_outputs_degrades_gracefully():
         {"bandit": ToolOutput(stdout="{not json"), "opengrep": ToolOutput(error="timeout"), "unknown": ToolOutput()}
     )
     assert findings == [] and len(errors) == 2
+
+
+@pytest.mark.parametrize(
+    ("output", "error"),
+    [
+        # Killed by the job timeout: no status, empty report (c47d479 returned this as a clean scan).
+        (ToolOutput(exit_code=None, stdout=""), "bandit: did not complete (exit status None)"),
+        # Usage error (e.g. a repository file named "--x.py"): exit 2 and nothing on stdout.
+        (ToolOutput(exit_code=2, stdout=""), "bandit: did not complete (exit status 2)"),
+        # Report dropped by the size limit while the status file exists.
+        (ToolOutput(exit_code=1, stdout=""), "bandit: empty report"),
+        (ToolOutput(exit_code=1, stdout="  \n"), "bandit: empty report"),
+        (ToolOutput(exit_code=1, stdout='{"errors": []}'), "bandit: unparseable output (TypeError)"),
+        (ToolOutput(error="timed out"), "bandit: timed out"),
+    ],
+)
+def test_parse_tool_outputs_fails_closed(output, error):
+    assert parse_tool_outputs({"bandit": output}) == ([], [error])
+
+
+def test_parse_tool_outputs_checks_each_tools_success_codes_and_keeps_warnings():
+    report = json.dumps({"results": []})
+    findings, errors = parse_tool_outputs(
+        {
+            "bandit": ToolOutput(exit_code=1, stdout=report, warnings=["40 of 90 results on changed lines omitted"]),
+            "opengrep": ToolOutput(exit_code=1, stdout=report),
+            "gitleaks": ToolOutput(exit_code=1, stdout="[]"),
+        }
+    )
+    assert findings == []
+    assert errors == [
+        "bandit: 40 of 90 results on changed lines omitted",
+        "gitleaks: did not complete (exit status 1)",
+    ]
+    skipped = ToolOutput(skipped="no Python files to scan")
+    assert parse_tool_outputs({"bandit": skipped, "opengrep": skipped}) == ([], [])
+
+
+@pytest.mark.parametrize("parser", [parse_bandit, parse_opengrep, parse_gitleaks])
+@pytest.mark.parametrize("output", ["", "  ", "null", "{}", "[]", '{"results": {}}'])
+def test_parsers_reject_empty_or_malformed_reports(parser, output):
+    if parser is parse_gitleaks and output == "[]":
+        assert parser(output) == []
+        return
+    with pytest.raises((ValueError, TypeError)):
+        parser(output)
+
+
+def test_tool_paths_are_normalised():
+    assert [strip_workspace(p) for p in ("././-x.py", "./app/db.py", "/work/src/app/db.py", "src/../a.py")] == [
+        "-x.py",
+        "app/db.py",
+        "app/db.py",
+        "a.py",
+    ]
 
 
 def test_trojan_source_detection_only_on_changed_lines():

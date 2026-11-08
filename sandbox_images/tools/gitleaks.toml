@@ -1,0 +1,6 @@
+# Fixed gitleaks configuration for the sandbox (passed with --config). Gitleaks would otherwise load a
+# .gitleaks.toml from the scanned directory, i.e. one written by the pull request under review.
+title = "prreview sandbox"
+
+[extend]
+useDefault = true

@@ -3,14 +3,36 @@
 from __future__ import annotations
 
 import io
+import json
 import tarfile
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from prreview.github.fake import make_tarball
-from prreview.sandbox.protocol import JobRequest, TestRunSpec
+from prreview.sandbox.protocol import JobRequest, StaticScanSpec, TestRunSpec, ToolOutput, line_ranges
 from prreview.sandbox.runner.config import RunnerSettings
 from prreview.sandbox.runner.executor import DockerExecutor
+from prreview.tools import parse_tool_outputs
+
+BANDIT_REPORT = json.dumps(
+    {
+        "results": [
+            {
+                "filename": "app/db.py",
+                "test_id": "B608",
+                "test_name": "hardcoded_sql_expressions",
+                "issue_severity": "MEDIUM",
+                "issue_confidence": "HIGH",
+                "issue_cwe": {"id": 89},
+                "issue_text": "SQL",
+                "line_number": 2,
+                "line_range": [2],
+            }
+        ]
+    }
+).encode()
 
 
 class NotFoundError(Exception):
@@ -117,6 +139,24 @@ def _executor(docker: FakeDocker, **overrides: Any) -> DockerExecutor:
     return DockerExecutor(settings, client=docker)
 
 
+def _status(state: str = "ok", **fields: Any) -> bytes:
+    return json.dumps({"state": state, "exit_code": fields.pop("exit_code", 1), **fields}).encode()
+
+
+def _scan(out: dict[str, Any], *, exit_codes: list[int | None] | None = None, **overrides: Any):
+    docker = FakeDocker(FakeHelper(out), exit_codes)
+    spec = StaticScanSpec(
+        paths=["app/db.py", "-x.py"],
+        secret_paths=[".env", "app/db.py"],
+        added_lines={"app/db.py": line_ranges([1, 2, 3, 7])},
+    )
+    response = _executor(docker, **overrides).run_job(
+        JobRequest(job_id="scan-0000000000001", installation_id=1, spec=spec),
+        make_tarball({"app/db.py": "x = 1\n", "-x.py": "y = 2\n", ".env": "A=1\n"}),
+    )
+    return response, docker
+
+
 def _run_tests(docker: FakeDocker, **overrides: Any):
     spec = TestRunSpec(
         ecosystem="python", framework="pytest", test_files={"tests/test_x.py": "def test(): pass\n"}, install=False
@@ -157,3 +197,71 @@ def test_a_full_workspace_is_named_as_the_cause_of_a_failed_run():
     executor = _executor(FakeDocker(FakeHelper({})))
     assert executor._workspace_full(FakeHelper({})) is None
     assert executor._workspace_full(FakeHelper({}, stat_fs="garbage")) is None
+
+
+def test_static_scan_request_travels_as_a_file_in_the_workspace():
+    response, docker = _scan({"bandit.status": _status(), "bandit.json": BANDIT_REPORT})
+    assert response.status == "ok"
+    scan_run = docker.runs[1]
+    assert scan_run["command"] == ["python3", "-I", "/opt/prreview/static_scan.py"]
+    assert scan_run["network_mode"] == "none" and scan_run["runtime"] == "runsc"
+    # Paths are never passed through the environment (newlines, size limits).
+    assert scan_run["environment"].keys() == {"HOME", "XDG_CACHE_HOME", "CI", "TZ", "LANG"}
+    (_, inputs) = docker.helper.put[1]
+    with tarfile.open(fileobj=io.BytesIO(inputs)) as tar:
+        member = tar.getmember("in/static_scan.json")
+        request = json.loads(tar.extractfile(member).read())  # type: ignore[union-attr]
+    assert member.uid == 10001
+    assert request["sast_paths"] == ["app/db.py", "-x.py"] and request["secret_paths"] == [".env", "app/db.py"]
+    assert request["added_lines"] == {"app/db.py": [[1, 3], [7, 7]]}
+    assert request["tools"] == ["bandit", "opengrep", "gitleaks"] and request["jobs"] == 2
+
+
+def test_scanner_failures_are_errors_never_clean_scans():
+    out = {
+        # bandit: completed
+        "bandit.status": _status(warnings=["1 file(s) could not be analysed: bad.py (syntax error)"]),
+        "bandit.json": BANDIT_REPORT,
+        "bandit.stderr": b"",
+        # opengrep: killed by the job timeout before writing its status (the old script left an empty report)
+        "opengrep.json": b"",
+        # gitleaks: status says ok but the report is larger than the limit
+        "gitleaks.status": _status(exit_code=0),
+        "gitleaks.json": b"[" + b" " * 2048 + b"]",
+    }
+    response, _ = _scan(out, exit_codes=[None], max_report_bytes=1024)
+    outputs = response.static or {}
+    assert outputs["bandit"].exit_code == 1 and outputs["bandit"].error is None
+    assert outputs["opengrep"].error == "timed out" and outputs["opengrep"].stdout == ""
+    assert outputs["gitleaks"].error is not None and "larger than the 1024-byte limit" in outputs["gitleaks"].error
+    findings, errors = parse_tool_outputs(outputs)
+    assert [f.rule_id for f in findings] == ["B608"]
+    assert errors == [
+        "bandit: 1 file(s) could not be analysed: bad.py (syntax error)",
+        "opengrep: timed out",
+        "gitleaks: report larger than the 1024-byte limit",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({"bandit.status": _status("failed", exit_code=2, error="exited with status 2")}, "exited with status 2"),
+        ({"bandit.status": b"{not json"}, "unreadable scanner status"),
+        ({"bandit.status": _status()}, "report missing"),
+        ({"bandit.status": _status(), "bandit.json": b"  \n"}, "report empty"),
+        ({"bandit.status": _status(), "bandit.json": "symlink"}, "report not a regular file"),
+        ({}, "did not finish (scanner exit status 0)"),
+    ],
+)
+def test_incomplete_scanner_results_are_reported_as_errors(files, expected):
+    response, _ = _scan(files)
+    bandit = (response.static or {})["bandit"]
+    assert bandit.error is not None and bandit.error.startswith(expected) and bandit.stdout == ""
+
+
+def test_tools_with_nothing_to_scan_are_skipped_not_failed():
+    response, _ = _scan({"bandit.status": _status("skipped", exit_code=None, reason="no Python files to scan")})
+    bandit = (response.static or {})["bandit"]
+    assert bandit == ToolOutput(skipped="no Python files to scan", stderr_tail="", duration_s=0.0)
+    assert parse_tool_outputs({"bandit": bandit}) == ([], [])

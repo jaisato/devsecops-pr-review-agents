@@ -11,11 +11,13 @@ _SEVERITY = {"HIGH": Severity.HIGH, "MEDIUM": Severity.MEDIUM, "LOW": Severity.L
 
 
 def parse_bandit(output: str) -> list[Finding]:
-    if not output.strip():
-        return []
+    """Raises ValueError or TypeError on an empty or malformed report: it is never a clean scan."""
     data = json.loads(output)
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        raise TypeError("bandit report without a results list")
     findings: list[Finding] = []
-    for item in data.get("results", []):
+    for item in results:
         cwe = item.get("issue_cwe") or {}
         cwes = [f"CWE-{cwe['id']}"] if cwe.get("id") else []
         line_range = item.get("line_range") or [item.get("line_number", 1)]

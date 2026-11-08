@@ -14,6 +14,7 @@ from prreview.sandbox.protocol import (
     StaticScanSpec,
     TestRunSpec,
     ToolOutput,
+    complete_static_outputs,
     sign_request,
 )
 
@@ -60,7 +61,7 @@ class HttpSandboxClient:
         response = await self._submit(request, archive)
         if response.status != "ok" or response.static is None:
             raise SandboxError(f"static scan failed: {response.status} {response.error}")
-        return response.static
+        return complete_static_outputs(spec, response.static)
 
     async def run_tests(self, *, installation_id: int, archive: bytes, spec: TestRunSpec) -> SandboxRun:
         request = JobRequest(job_id=f"test-{uuid.uuid4().hex}", installation_id=installation_id, spec=spec)

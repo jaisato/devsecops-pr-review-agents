@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import posixpath
+
 from prreview.domain.fingerprint import compute_fingerprint, short_id
 from prreview.domain.models import Evidence, EvidenceKind, Finding, FindingSource, Location, Severity
 from prreview.domain.owasp import normalize_cwe, owasp_for_cwes
@@ -11,10 +13,10 @@ CONFIDENCE = {"HIGH": 0.9, "MEDIUM": 0.6, "LOW": 0.3}
 
 
 def strip_workspace(path: str) -> str:
-    for prefix in ("/work/src/", "./", "src/../"):
-        if path.startswith(prefix):
-            path = path[len(prefix) :]
-    return path.lstrip("/")
+    """Repository-relative path for a path reported by a tool: "/work/src/a.py", "././a.py", "src/../a.py"."""
+    if not path:
+        return path
+    return posixpath.normpath(path.removeprefix("/work/src/")).lstrip("/")
 
 
 def make_static_finding(

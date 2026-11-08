@@ -4,24 +4,52 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import math
 import tarfile
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, ValidationError
 
 from prreview.domain.models import SandboxRun
 from prreview.logging import get_logger
-from prreview.sandbox.protocol import JobRequest, JobResponse, StaticScanSpec, TestRunSpec, ToolOutput, job_budget_s
+from prreview.sandbox.protocol import (
+    SANDBOX_STATIC_TOOLS,
+    JobRequest,
+    JobResponse,
+    StaticScanSpec,
+    TestRunSpec,
+    ToolOutput,
+    job_budget_s,
+)
 from prreview.sandbox.runner import reports
-from prreview.sandbox.runner.archive import ArchiveError, read_regular_file, repack, safe_relpath
+from prreview.sandbox.runner.archive import ArchiveError, make_tar, read_regular_file, repack, safe_relpath
 from prreview.sandbox.runner.config import RunnerSettings
 
 log = get_logger(__name__)
 LABEL = "prreview.sandbox"
-STATIC_TOOLS = ("bandit", "opengrep", "gitleaks")
+STATIC_TOOLS = SANDBOX_STATIC_TOOLS
+# The scanner driver stops its tools a few seconds before spec.timeout_s and then writes its statuses.
+STATIC_GRACE_S = 30
+STATUS_MAX_BYTES = 64 * 1024
+STDERR_MAX_BYTES = 256 * 1024
+MAX_TOOL_WARNINGS = 20
 # Docker unmounts a tmpfs volume, discarding its content, as soon as no running container uses it: the
 # helper container keeps the workspace mounted for the whole job.
 HELPER_LIFETIME_MARGIN_S = 900
+
+
+class ScanStatus(BaseModel):
+    """``<tool>.status`` written by sandbox_images/tools/static_scan.py."""
+
+    state: Literal["ok", "skipped", "failed"]
+    exit_code: int | None = None
+    error: str | None = None
+    reason: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    duration_s: float = 0.0
 
 
 @dataclass
@@ -210,48 +238,84 @@ class DockerExecutor:
             exit_code=exit_code, timed_out=timed_out, logs=logs[-6000:], duration_s=time.monotonic() - started
         )
 
-    def _read(self, helper: Any, name: str) -> bytes | None:
+    def _fetch(self, helper: Any, name: str, max_bytes: int) -> tuple[bytes | None, str]:
+        """Read ``/work/out/<name>`` (regular files only, at most ``max_bytes``); returns (data, problem)."""
+        too_large = f"larger than the {max_bytes}-byte limit"
         try:
-            stream, _ = helper.get_archive(f"/work/out/{name}")
-        except Exception:
-            return None
+            stream, stat = helper.get_archive(f"/work/out/{name}")
+        except Exception as exc:
+            return None, "missing" if getattr(exc, "status_code", None) == 404 else "unreadable"
+        if isinstance(stat, dict) and int(stat.get("size") or 0) > max_bytes:
+            return None, too_large
         buffer = io.BytesIO()
         size = 0
         for chunk in stream:
             size += len(chunk)
-            if size > self.settings.max_report_bytes + 1024 * 1024:
-                return None
+            if size > max_bytes + 1024 * 1024:
+                return None, too_large
             buffer.write(chunk)
-        return read_regular_file(buffer.getvalue(), name, self.settings.max_report_bytes)
+        try:
+            data = read_regular_file(buffer.getvalue(), name, max_bytes)
+        except tarfile.TarError:
+            return None, "unreadable"
+        return (data, "") if data is not None else (None, f"not a regular file or {too_large}")
+
+    def _read(self, helper: Any, name: str) -> bytes | None:
+        return self._fetch(helper, name, self.settings.max_report_bytes)[0]
 
     def _static_scan(self, job_id: str, spec: StaticScanSpec, volume: str, helper: Any) -> dict[str, ToolOutput]:
-        paths = [safe_relpath(p) for p in spec.paths]
+        tools = [t for t in STATIC_TOOLS if t in spec.tools]
+        if not tools:
+            return {}
+        request = {
+            "tools": tools,
+            "sast_paths": [safe_relpath(p) for p in spec.paths],
+            "secret_paths": None if spec.secret_paths is None else [safe_relpath(p) for p in spec.secret_paths],
+            "added_lines": None
+            if spec.added_lines is None
+            else {safe_relpath(p): [list(r) for r in ranges] for p, ranges in spec.added_lines.items()},
+            "timeout_s": spec.timeout_s,
+            "max_report_bytes": self.settings.max_report_bytes,
+            "jobs": max(1, math.ceil(self.settings.cpus)),
+        }
+        inputs = make_tar({"in/static_scan.json": json.dumps(request).encode()}, uid=self.settings.work_uid)
+        helper.put_archive("/work", inputs)
         result = self._run(
             self.settings.image_tools,
-            ["/opt/prreview/static_scan.sh"],
+            ["python3", "-I", "/opt/prreview/static_scan.py"],
             volume=volume,
             network="none",
-            env={"SCAN_PATHS": "\n".join(paths), "SCAN_TOOLS": " ".join(t for t in spec.tools if t in STATIC_TOOLS)},
-            timeout=spec.timeout_s,
+            env={},
+            timeout=spec.timeout_s + STATIC_GRACE_S,
             name=f"sbx-scan-{job_id}",
         )
-        outputs: dict[str, ToolOutput] = {}
-        for tool in STATIC_TOOLS:
-            if tool not in spec.tools:
-                continue
-            status = self._read(helper, f"{tool}.status")
-            data = self._read(helper, f"{tool}.json")
-            stderr = self._read(helper, f"{tool}.stderr") or b""
-            if status is None and data is None:
-                outputs[tool] = ToolOutput(error="timeout" if result.timed_out else "not run (no matching files)")
-                continue
-            outputs[tool] = ToolOutput(
-                exit_code=int(status.strip() or b"-1") if status else None,
-                stdout=(data or b"").decode("utf-8", errors="replace"),
-                stderr_tail=stderr.decode("utf-8", errors="replace")[-2000:],
-                duration_s=result.duration_s,
-            )
-        return outputs
+        return {tool: self._tool_output(helper, tool, result) for tool in tools}
+
+    def _tool_output(self, helper: Any, tool: str, result: ContainerResult) -> ToolOutput:
+        """Fail closed: anything but a complete status plus a readable report is an error, never a clean scan."""
+        stderr, _ = self._fetch(helper, f"{tool}.stderr", STDERR_MAX_BYTES)
+        tail = (stderr or b"").decode("utf-8", errors="replace")[-2000:]
+        raw, _ = self._fetch(helper, f"{tool}.status", STATUS_MAX_BYTES)
+        if raw is None:
+            reason = "timed out" if result.timed_out else f"did not finish (scanner exit status {result.exit_code})"
+            return ToolOutput(error=reason, stderr_tail=tail, duration_s=result.duration_s)
+        try:
+            status = ScanStatus.model_validate_json(raw)
+        except ValidationError:
+            return ToolOutput(error="unreadable scanner status", stderr_tail=tail, duration_s=result.duration_s)
+        common: dict[str, Any] = {
+            "stderr_tail": tail,
+            "warnings": [w[:500] for w in status.warnings[:MAX_TOOL_WARNINGS]],
+            "duration_s": status.duration_s,
+        }
+        if status.state == "skipped":
+            return ToolOutput(skipped=(status.reason or "nothing to scan")[:200], **common)
+        if status.state == "failed":
+            return ToolOutput(exit_code=status.exit_code, error=(status.error or "failed")[:300], **common)
+        report, problem = self._fetch(helper, f"{tool}.json", self.settings.max_report_bytes)
+        if report is None or not report.strip():
+            return ToolOutput(exit_code=status.exit_code, error=f"report {problem or 'empty'}", **common)
+        return ToolOutput(exit_code=status.exit_code, stdout=report.decode("utf-8", errors="replace"), **common)
 
     def _image_for(self, spec: TestRunSpec) -> str:
         return self.settings.image_python if spec.ecosystem == "python" else self.settings.image_node

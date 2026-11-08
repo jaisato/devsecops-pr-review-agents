@@ -7,7 +7,7 @@ import uuid
 
 from prreview.domain.models import SandboxRun
 from prreview.sandbox.client import SandboxError
-from prreview.sandbox.protocol import JobRequest, StaticScanSpec, TestRunSpec, ToolOutput
+from prreview.sandbox.protocol import JobRequest, StaticScanSpec, TestRunSpec, ToolOutput, complete_static_outputs
 from prreview.sandbox.runner.config import RunnerSettings
 
 
@@ -24,7 +24,7 @@ class LocalDockerSandbox:
             response = await asyncio.to_thread(self.executor.run_job, request, archive)
         if response.status != "ok" or response.static is None:
             raise SandboxError(f"static scan failed: {response.status} {response.error}")
-        return response.static
+        return complete_static_outputs(spec, response.static)
 
     async def run_tests(self, *, installation_id: int, archive: bytes, spec: TestRunSpec) -> SandboxRun:
         request = JobRequest(job_id=f"test-{uuid.uuid4().hex}", installation_id=installation_id, spec=spec)
