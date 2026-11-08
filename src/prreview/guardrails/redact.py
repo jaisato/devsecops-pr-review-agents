@@ -2,6 +2,8 @@
 
 Every pattern runs in linear time: the inputs include attacker-controlled files with arbitrarily long
 lines, so repeated quantifiers start only at the beginning of a run and assignment names are bounded.
+Values are deliberately unbounded: with a length limit, a longer secret would pass through whole or lose
+only its head. Each value run ends at its delimiter, so a failed attempt never rescans the same text.
 """
 
 from __future__ import annotations
@@ -31,24 +33,22 @@ _PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9\-._~+/]{20,}=*")
 # scheme://user:password@host - the password may itself contain "@", so it runs to the last "@" before "/".
-_URL_CREDENTIALS = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}://[^\s/:@]{0,200}:)([^\s/]{1,200})(@)")
+_URL_CREDENTIALS = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}://[^\s/:@]*:)([^\s/]+)(@)")
 _PEM_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
 _PEM_END = re.compile(r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
 
 # name = "value" / name: 'value' / {"name": "value"} / headers['name'] = `value` / name := "value" / name => "value"
 _QUOTED_ASSIGNMENT = re.compile(
     r"(?<![\w.-])(?P<name>[\w.-]{1,100})(?P<sep>['\"]?\]?\s*(?:=>|:=|[:=])\s*)"
-    r"(?:\"(?P<dq>[^\"\n]{6,400})\"|'(?P<sq>[^'\n]{6,400})'|`(?P<bq>[^`\n]{6,400})`)"
+    r"(?:\"(?P<dq>[^\"\n]{6,})\"|'(?P<sq>[^'\n]{6,})'|`(?P<bq>[^`\n]{6,})`)"
 )
 # Unquoted NAME=value / name: value at the start of a line (.env files, shell, YAML, .npmrc).
 _LINE_ASSIGNMENT = re.compile(
     r"(?m)^(?P<lead>[ \t]*(?:export[ \t]+)?)(?P<name>[\w./:-]{1,100})(?P<sep>[ \t]*[=:][ \t]*)"
-    r"(?![\"'`$({\[])(?P<value>[^\s#]{6,400})"
+    r"(?![\"'`$({\[])(?P<value>[^\s#]{6,})"
 )
 # Unquoted name=value anywhere (keyword arguments, query strings); only used to collect literals.
-_INLINE_ASSIGNMENT = re.compile(
-    r"(?<![\w.-])(?P<name>[\w.-]{1,100})\s*(?:=>|:=|[:=])\s*(?P<value>[^\s'\"`,;)\]}]{6,400})"
-)
+_INLINE_ASSIGNMENT = re.compile(r"(?<![\w.-])(?P<name>[\w.-]{1,100})\s*(?:=>|:=|[:=])\s*(?P<value>[^\s'\"`,;)\]}]{6,})")
 
 _CODE_VALUE = re.compile(
     r"[()\[\]{}<>]"  # calls, subscripts, literals

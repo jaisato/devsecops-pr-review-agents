@@ -16,7 +16,12 @@ from prreview.github.render import inline_comment
 from prreview.graph.nodes.security_review import convert_finding
 from prreview.graph.nodes.static_scan import on_changed_lines
 from prreview.graph.nodes.synthesizer import guard_payload
-from prreview.guardrails.injection import detect_injection, redact_reflections, secret_literals
+from prreview.guardrails.injection import (
+    MAX_SECRET_LITERAL_CHARS,
+    detect_injection,
+    redact_reflections,
+    secret_literals,
+)
 from prreview.guardrails.redact import contains_secret, redact_text
 from prreview.guardrails.spotlight import make_invisible_visible, wrap_untrusted
 from prreview.llm.prompts import numbered
@@ -228,6 +233,50 @@ def test_redaction_runs_in_linear_time_on_long_lines() -> None:
         redact_text(text)
         secret_literals({"a.js": text})
         assert time.perf_counter() - start < 1.0, unit
+
+
+LONG_SECRET = "Ab1+-x" * 100  # 600 characters: a base64 key without PEM delimiters looks like this
+
+
+@pytest.mark.parametrize("quote", ['"', "'", "`"])
+def test_quoted_secrets_of_any_length_are_redacted(quote: str) -> None:
+    text = f"private_key = {quote}{LONG_SECRET}{quote}\n"
+    assert redact_text(text) == f"private_key = {quote}[REDACTED]{quote}\n"
+    assert secret_literals({"a.py": text}) == {LONG_SECRET}
+
+
+def test_unquoted_secrets_of_any_length_leave_no_tail() -> None:
+    assert redact_text(f"PRIVATE_KEY={LONG_SECRET}\n") == "PRIVATE_KEY=[REDACTED]\n"
+    assert secret_literals({"a.py": f"connect(password={LONG_SECRET})"}) == {LONG_SECRET}
+
+
+def test_url_passwords_of_any_length_are_redacted() -> None:
+    assert redact_text(f"postgres://admin:{LONG_SECRET}@db/app") == "postgres://admin:[REDACTED]@db/app"
+
+
+def test_secret_literals_stay_bounded_in_total_size() -> None:
+    big = {f"big{i}.py": f'token = "Ab1+_{i}{"xY9" * 40_000}"' for i in range(3)}
+    found = secret_literals({**big, "small.py": 'token = "Ab1+_small-value"'})
+    assert "Ab1+_small-value" in found
+    assert len(found) == 2
+    assert sum(map(len, found)) <= MAX_SECRET_LITERAL_CHARS
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password = "' + "a" * 200_000,
+        "password=" + "a" * 200_000,
+        "https://u:" + "a" * 200_000,
+        ('password = "' + "a" * 50 + "\n") * 4_000,
+        ('a = "' + "b" * 50 + '" ') * 4_000,
+    ],
+)
+def test_redaction_stays_linear_without_a_value_limit(text: str) -> None:
+    start = time.perf_counter()
+    redact_text(text)
+    secret_literals({"a.js": text})
+    assert time.perf_counter() - start < 1.0
 
 
 # ------------------------------------------------------------------------ invisible characters (gh11)
