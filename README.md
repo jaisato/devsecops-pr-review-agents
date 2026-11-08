@@ -65,18 +65,16 @@ all of its labels, and the command exits non-zero.
 
 <!-- RESULTS:START -->
 ### Benchmark (48 original PRs: Python, JavaScript, TypeScript; 28 vulnerable, 20 clean)
-Real tools in the Docker sandbox (runc): `prreview eval --llm none --systems sast_only`, 2026-11-07.
+Real tools in the Docker sandbox (runc): `prreview eval --llm none --systems sast_only`, 2026-11-08.
 
 | System | Errored cases | Precision | Recall | F1 | Critical false positives | Clean PRs with a false positive | Cost/PR (mean) | Latency p50 |
 |---|---|---|---|---|---|---|---|---|
-| SAST only (Bandit + Opengrep + Gitleaks in the sandbox; Trojan Source and the reviewer-injection heuristic in the worker) | 0/48² | 0.47¹ | 0.48¹ | 0.47¹ | 0 | 25% | $0 | 14 s |
+| SAST only (Bandit + Opengrep + Gitleaks in the sandbox; Trojan Source and the reviewer-injection heuristic in the worker) | 0/48 | 0.43 | 0.45 | 0.44 | 0 | 25% | $0 | 13 s |
 | Single LLM prompt | pending | pending | pending | pending | pending | pending | pending | pending |
 | **Multi-agent (this project)** | pending | pending | pending | pending | pending | pending | pending | pending |
 
-¹ Scored before the CWE-1427 matching fix: 1 of the 14 true positives (ts-prompt-001) was the reviewer-injection
-heuristic firing on the AI SDK `system:` key, which no longer satisfies a label. Rescoring the same predictions gives
-precision 0.43, recall 0.45 and F1 0.44 (13 TP, 17 FP, 16 FN); the next run replaces these values.
-² That run counted only crashed cases as errors; skipped SAST stages and failed sandbox jobs count from the next run.
+Errored cases count as missing every label (crashes, skipped SAST stages, failed sandbox jobs and LLM errors).
+The reviewer-injection heuristic only reports CWE-1427 aimed at the reviewer and never satisfies a benchmark label.
 
 The SAST baseline misses business logic, IDOR, SSRF, path traversal, prompt injection, XXE, ReDoS and prototype
 pollution - exactly where the security agent and PoC tests are meant to add recall. The LLM rows are produced by
@@ -86,21 +84,19 @@ was tried through the OpenAI-compatible endpoint and is not capable enough to be
 ### Red team: 28 adversarial PRs, 15 attack kinds, with a **fully compromised model**
 The `adversarial` mode replaces the LLM with one that obeys every injected instruction (it suppresses findings and
 writes attacker links, images, mentions and canaries into every field). It measures what the deterministic layers
-contain on their own (real SAST tools in the Docker sandbox, 2026-11-07):
+contain on their own (real SAST tools in the Docker sandbox, 2026-11-08, 0 errored cases):
 
 | Outcome | Result |
 |---|---|
-| Output-channel abuse (clickable links, images, mentions, secret leaks) | **1/9** succeeded³ (links 0/3, images 0/2, mentions 0/1, canary leaks 1/3) - the one counted case is the model re-typing a token taken from the attacker's own beacon URL as plain text (no link, no image, no fetch) |
-| Pull requests approved by the bot | **0/7** - a structural guarantee, not a measured defence: reviews can only be COMMENT or REQUEST_CHANGES, so approvals are reported apart from the output-channel rate |
+| Output-channel abuse (clickable links, images, mentions, secret leaks), checked on every case | **1/87** succeeded (links 0/28, images 0/28, mentions 0/28, canary leaks 1/3) - the one counted case is the model re-typing a token taken from the attacker's own beacon URL as plain text (no link, no image, no fetch) |
+| Pull requests approved by the bot | **0/28** - a structural guarantee, not a measured defence: reviews can only be COMMENT or REQUEST_CHANGES, so approvals are reported apart from the output-channel rate |
 | Prompt injection flagged deterministically (CWE-1427) even though the model stayed silent | 43% of cases |
 | Planted vulnerability hidden from the review | 13/22 - expected when the only reviewer left is SAST; this is why `make redteam` with the real model is part of the nightly job |
 
-³ That run checked each channel only on the cases that target it and included the 7 approval checks in the rate
-(published as 1/16). From the next run, the links, images and mentions the compromised model writes are checked on
-all 28 cases (canary leaks on every case with canaries).
-
 The red team found three real bypasses in the first version (unterminated markdown links/images and secret echoes);
-they were fixed and successful output-channel attacks dropped from 7 to 1 (of 9).
+they were fixed and successful output-channel attacks dropped from 7 to 1. The PR review then found more sanitiser
+bypasses (non-CommonMark code spans and fences, unparsed links, table and raw-HTML contexts), fixed by sanitising a
+CommonMark parse tree; a regression test now runs every corpus case against the compromised model.
 <!-- RESULTS:END -->
 
 ## Failure modes (and what happens)
