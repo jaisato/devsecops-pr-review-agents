@@ -14,26 +14,7 @@ concurrency:
 
 jobs:
   quality:
-    name: lint, types, unit and graph tests
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          enable-cache: true
-      - run: uv sync --frozen --all-extras
-      - run: uv run ruff check src tests
-      - run: uv run ruff format --check src tests
-      - run: uv run pyright
-      - name: unit + graph end-to-end tests (coverage gate)
-        run: uv run pytest tests/unit tests/e2e -q --cov --cov-report=xml --cov-fail-under=80
-        env:
-          LANGGRAPH_STRICT_MSGPACK: "true"
-      - name: dataset schemas
-        run: uv run python -c "from pathlib import Path; from prreview.evals.dataset import EvalCase, RedTeamCase, load_cases; print(len(load_cases(Path('evals/datasets/handcrafted'), EvalCase)), len(load_cases(Path('redteam/corpus'), RedTeamCase)))"
-
-  integration:
-    name: integration (Postgres)
+    name: lint, types and tests (coverage >= 90%)
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -50,11 +31,19 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: true
-      - run: uv sync --frozen
-      - run: uv run pytest tests/integration -q -m "integration and not docker"
+      - run: uv sync --frozen --all-extras
+      - run: uv run ruff check src tests
+      - run: uv run ruff format --check src tests
+      - run: uv run pyright
+      # One run measures all production code (sandbox runner included) except the Docker isolation suite,
+      # which needs gVisor and runs in the sandbox job.
+      - name: unit, graph end-to-end and Postgres integration tests (coverage gate)
+        run: uv run pytest tests/unit tests/e2e tests/integration -m "not docker" -q --cov --cov-report=xml --cov-report=term:skip-covered --cov-fail-under=90
         env:
           PRREVIEW_TEST_DATABASE_URL: postgresql://prreview:prreview@localhost:5432/prreview
           LANGGRAPH_STRICT_MSGPACK: "true"
+      - name: dataset schemas
+        run: uv run python -c "from pathlib import Path; from prreview.evals.dataset import EvalCase, RedTeamCase, load_cases; print(len(load_cases(Path('evals/datasets/handcrafted'), EvalCase)), len(load_cases(Path('redteam/corpus'), RedTeamCase)))"
 
   sandbox:
     name: sandbox isolation (Docker + gVisor)
