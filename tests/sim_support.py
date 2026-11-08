@@ -110,4 +110,8 @@ def app_settings(base: Settings, **overrides: Any) -> Settings:
 
 def github_clients(settings: Settings, sim_app: FastAPI) -> GitHubAppClients:
     """The production gateway factory, with githubkit's HTTP transport routed into the simulator."""
-    return GitHubAppClients(settings, async_transport=httpx2.ASGITransport(app=sim_app))
+    return GitHubAppClients(
+        settings,
+        async_transport=httpx2.ASGITransport(app=sim_app),
+        archive_transport=httpx.ASGITransport(app=sim_app),
+    )
