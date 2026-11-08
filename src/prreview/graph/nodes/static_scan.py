@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -32,6 +33,11 @@ from prreview.tools.trojan_source import scan_trojan_source
 
 log = get_logger(__name__)
 
+# Tarball download, runner queueing and the scan itself, then the OSV.dev lookups. Together they end before
+# this node's LangGraph timeout (graph/builder.py), so a slow, busy or unreachable runner or OSV.dev degrades
+# the review (recorded as partial) instead of failing it.
+SANDBOX_BUDGET_S = 720
+OSV_BUDGET_S = 120
 # GitHub lists at most 3000 files per pull request.
 MAX_SECRET_SCAN_FILES = 3000
 _SUBMODULE_PATCH = re.compile(r"(@@ [^\n]*@@\n?|[+-]Subproject commit [0-9a-f]{40,64}\n?)+")
@@ -144,12 +150,13 @@ async def static_scan(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             languages=sorted({f.language for f in files if f.language}),
         )
         try:
-            archive = await ctx.github.download_tarball(pr.owner, pr.repo, pr.head_sha)
-            outputs = await ctx.sandbox.static_scan(installation_id=pr.installation_id, archive=archive, spec=spec)
+            async with asyncio.timeout(SANDBOX_BUDGET_S):
+                archive = await ctx.github.download_tarball(pr.owner, pr.repo, pr.head_sha)
+                outputs = await ctx.sandbox.static_scan(installation_id=pr.installation_id, archive=archive, spec=spec)
             parsed, tool_errors = parse_tool_outputs(outputs)
             findings.extend(parsed)
             errors.extend(f"static_scan: {e}" for e in tool_errors)
-        except (SandboxError, OSError) as exc:
+        except (SandboxError, OSError) as exc:  # OSError includes TimeoutError (SANDBOX_BUDGET_S)
             log.warning("static_scan_unavailable", error=str(exc))
             errors.append(
                 f"static_scan: sandbox unavailable ({exc.__class__.__name__}); SAST and secret scanning skipped"
@@ -166,9 +173,10 @@ async def static_scan(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
         changes = {p: c for p, c in changes.items() if c}
         if changes:
             try:
-                findings.extend(
-                    await ctx.osv.scan(changes, {p: pair.get("head") or "" for p, pair in dependency_files.items()})
-                )
+                async with asyncio.timeout(OSV_BUDGET_S):
+                    findings.extend(
+                        await ctx.osv.scan(changes, {p: pair.get("head") or "" for p, pair in dependency_files.items()})
+                    )
             except Exception as exc:
                 log.warning("osv_unavailable", error=str(exc))
                 errors.append(f"static_scan: OSV.dev unavailable ({exc.__class__.__name__})")

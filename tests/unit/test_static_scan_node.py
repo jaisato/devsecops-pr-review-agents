@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -9,15 +10,17 @@ import pytest
 from langgraph.runtime import Runtime
 
 from prreview.diff.parser import build_changed_file
-from prreview.domain.models import ChangedFile, FileStatus, Language, PullRequestRef
+from prreview.domain.models import ChangedFile, FileStatus, GeneratedTest, Language, PullRequestRef, TestPurpose
 from prreview.github.fake import FakeGitHub
+from prreview.graph import builder
 from prreview.graph.context import MemoryRecorder, ReviewContext
+from prreview.graph.nodes import sandbox_executor as sandbox_node
 from prreview.graph.nodes import static_scan as static_node
 from prreview.llm.client import ScriptedLLM
 from prreview.repo_config import RepoConfig
-from prreview.sandbox.client import SandboxError
+from prreview.sandbox.client import HttpSandboxClient, SandboxError, SandboxTimeoutError
 from prreview.sandbox.fake import FakeSandbox
-from prreview.sandbox.protocol import StaticScanSpec, ToolOutput
+from prreview.sandbox.protocol import StaticScanSpec, TestRunSpec, ToolOutput
 
 TOKEN = "ghp_" + "9fK2aB7cD1eF3gH5iJ7kL9mN1oP3qR5sT7uV"
 BASE = {"README.md": "# shop\n", "deploy/config.yml": "service: shop\nreplicas: 2\n"}
@@ -123,7 +126,9 @@ def test_secret_scan_targets_cover_every_changed_text_file():
     }
 
 
-@pytest.mark.parametrize("error", [SandboxError("runner returned HTTP 500"), TimeoutError()])
+@pytest.mark.parametrize(
+    "error", [SandboxError("runner returned HTTP 500"), SandboxTimeoutError("no response"), TimeoutError()]
+)
 async def test_static_scan_degrades_when_the_sandbox_fails(settings, error):
     class FailingSandbox(FakeSandbox):
         async def static_scan(self, **_: Any) -> dict[str, ToolOutput]:
@@ -134,3 +139,54 @@ async def test_static_scan_degrades_when_the_sandbox_fails(settings, error):
     assert update["static_findings"] == []
     (message,) = update["errors"]
     assert "sandbox unavailable" in message and "secret scanning skipped" in message
+
+
+async def test_static_scan_stops_waiting_at_its_budget(settings, monkeypatch):
+    class HangingSandbox(FakeSandbox):
+        async def static_scan(self, **_: Any) -> dict[str, ToolOutput]:
+            await asyncio.sleep(30)
+            return {}
+
+    monkeypatch.setattr(static_node, "SANDBOX_BUDGET_S", 0.05)
+    state, ctx = await _state_and_ctx(settings, HEAD, HangingSandbox())
+    update = await static_node.static_scan(state, Runtime(context=ctx))  # type: ignore[arg-type]
+    assert update["errors"] == ["static_scan: sandbox unavailable (TimeoutError); SAST and secret scanning skipped"]
+
+
+async def test_sandbox_executor_stops_waiting_at_its_budget(settings, monkeypatch):
+    class HangingSandbox(FakeSandbox):
+        async def run_tests(self, **_: Any) -> Any:
+            await asyncio.sleep(30)
+
+    monkeypatch.setattr(sandbox_node, "SANDBOX_BUDGET_S", 0.05)
+    state, ctx = await _state_and_ctx(settings, HEAD, HangingSandbox())
+    state["generated_tests"] = [
+        GeneratedTest(
+            id="t1",
+            path="tests/ai_generated/test_ai_x.py",
+            language=Language.PYTHON,
+            framework="pytest",
+            purpose=TestPurpose.FUNCTIONAL,
+            target_symbol="app.py::f",
+            content="def test_x():\n    assert True\n",
+        )
+    ]
+    state["test_iteration"] = 1
+    update = await sandbox_node.sandbox_executor(state, Runtime(context=ctx))  # type: ignore[arg-type]
+    assert update["errors"] == ["sandbox: runner unavailable (SandboxTimeoutError); tests not verified"]
+    with pytest.raises(SandboxTimeoutError):
+        await sandbox_node.within(0.0, lambda: asyncio.sleep(0))
+
+
+def test_node_timeouts_leave_room_after_their_sandbox_budgets(settings):
+    """A slow or busy runner must degrade the review (recorded error), never trip a LangGraph node timeout."""
+    nodes = builder.build_graph().nodes
+    static_timeout = nodes["static_scan"].timeout
+    sandbox_timeout = nodes["sandbox_executor"].timeout
+    assert static_timeout is not None and sandbox_timeout is not None
+    assert static_timeout.run_timeout > static_node.SANDBOX_BUDGET_S + static_node.OSV_BUDGET_S + 30
+    llm_worst_case = (settings.llm_max_retries + 1) * settings.llm_timeout_s
+    assert sandbox_timeout.run_timeout > sandbox_node.SANDBOX_BUDGET_S + llm_worst_case
+    client = HttpSandboxClient("http://runner", "s", timeout_s=settings.sandbox_timeout_s)
+    assert client.max_duration_s(StaticScanSpec()) < static_node.SANDBOX_BUDGET_S
+    assert client.max_duration_s(TestRunSpec(ecosystem="node", framework="vitest")) < sandbox_node.SANDBOX_BUDGET_S

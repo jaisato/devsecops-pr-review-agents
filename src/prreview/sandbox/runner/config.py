@@ -36,3 +36,5 @@ class RunnerSettings(BaseSettings):
     # disk. Its pages are RAM: budget max_concurrency x (memory + workspace_size) + ~1 GiB for the host.
     workspace_size: str = Field(default="1536m", pattern=r"^[1-9][0-9]*[kmg]?$")
     workspace_inodes: int = Field(default=250_000, ge=1_000)
+    # A request waits at most this long for a free slot, then gets 503 + Retry-After (the client retries).
+    queue_timeout_s: float = Field(default=30.0, ge=0)

@@ -18,6 +18,7 @@ from prreview.sandbox.protocol import MAX_SKEW_S, JobRequest, JobResponse, verif
 from prreview.sandbox.runner.config import RunnerSettings
 
 log = get_logger(__name__)
+BUSY_RETRY_AFTER_S = 10
 
 
 class ReplayCache:
@@ -82,7 +83,17 @@ def create_runner_app(settings: RunnerSettings | None = None, executor: Any = No
             raise HTTPException(status_code=422, detail="invalid job request") from exc
         if not app.state.replay.check_and_add(job.job_id):
             raise HTTPException(status_code=409, detail="replayed job id")
-        async with app.state.semaphore:
+        # Wait briefly for a free slot, then reject: the client retries with backoff within its own budget
+        # instead of holding a request open past its timeout while earlier jobs run.
+        try:
+            async with asyncio.timeout(settings.queue_timeout_s):
+                await app.state.semaphore.acquire()
+        except TimeoutError:
+            log.info("sandbox_runner_busy", job_id=job.job_id)
+            raise HTTPException(
+                status_code=503, detail="runner busy", headers={"Retry-After": str(BUSY_RETRY_AFTER_S)}
+            ) from None
+        try:
             log.info("sandbox_job_started", job_id=job.job_id, kind=job.spec.kind, installation=job.installation_id)
             response: JobResponse = await run_in_threadpool(app.state.executor.run_job, job, data)
             log.info(
@@ -92,5 +103,7 @@ def create_runner_app(settings: RunnerSettings | None = None, executor: Any = No
                 duration_s=round(response.duration_s, 2),
             )
             return response
+        finally:
+            app.state.semaphore.release()
 
     return app
