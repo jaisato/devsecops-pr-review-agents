@@ -24,7 +24,12 @@ Further rules:
   OWASP category) - an explicit "confirms" link from the agent is not enough on its own.
 - Maintainers' dismissals are applied to every candidate before merging, so a dismissed finding cannot come back under
   another tool's fingerprint.
+- REQUEST_CHANGES is proposed only for a finding at or above the repository's `request_changes_on` threshold that has
+  deterministic evidence and is not marked "needs verification". LLM-only findings (including criticals downgraded to
+  HIGH) and findings whose evidence the agent disputed never block a pull request; a disputed critical still fails the
+  check and waits for human approval.
 
 ## Consequences
 - Lower critical recall by design; this trade-off is measured in the benchmark (critical FP count is reported).
-- Property-based tests (Hypothesis) check that no generated combination of findings yields an unbacked critical.
+- Property-based tests (Hypothesis) check that no generated combination of findings yields an unbacked critical, or a
+  REQUEST_CHANGES review without undisputed deterministic evidence at or above the threshold.

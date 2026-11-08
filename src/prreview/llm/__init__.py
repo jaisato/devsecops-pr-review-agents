@@ -6,6 +6,7 @@ from prreview.llm.client import (
     LLMError,
     LLMOutputError,
     LLMResult,
+    LLMUnavailableError,
     ScriptedLLM,
     Usage,
 )
@@ -17,6 +18,7 @@ __all__ = [
     "LLMError",
     "LLMOutputError",
     "LLMResult",
+    "LLMUnavailableError",
     "LangChainLLM",
     "ScriptedLLM",
     "Usage",

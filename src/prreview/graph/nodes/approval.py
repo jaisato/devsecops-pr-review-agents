@@ -24,6 +24,8 @@ ACTIONS = [
 
 
 def route_after_gate(state: ReviewState) -> str:
+    if state.get("scratchpad", {}).get("kill_switch"):
+        return "synthesizer"  # stops there without publishing; no maintainer is asked to approve anything
     decision = state.get("decision")
     return "request_approval" if decision is not None and decision.needs_approval else "synthesizer"
 

@@ -241,6 +241,18 @@ async def replace_findings(session: AsyncSession, run_id: str, findings: list[Fi
         )
 
 
+async def finding_by_fingerprint(session: AsyncSession, repo_id: int, fingerprint: str) -> FindingRecord | None:
+    """Most recent finding with this fingerprint in a repository (what ``/ai-review dismiss`` refers to)."""
+    stmt = (
+        select(FindingRecord)
+        .join(ReviewRun, ReviewRun.id == FindingRecord.run_id)
+        .where(ReviewRun.repo_id == repo_id, FindingRecord.fingerprint == fingerprint)
+        .order_by(FindingRecord.id.desc())
+        .limit(1)
+    )
+    return (await session.scalars(stmt)).first()
+
+
 async def get_setting(session: AsyncSession, key: str) -> dict[str, Any]:
     row = await session.get(AppSetting, key)
     return dict(row.value) if row else {}

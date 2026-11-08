@@ -1,8 +1,13 @@
-Change intent: {{ intent }}
-Findings (final, after evidence gating):
+Change intent (derived from the pull request):
+{{ intent | untrusted("intent", nonce) }}
+Findings (final, after evidence gating; titles and paths come from the review tools and the pull request):
+{% if findings -%}
+{% filter untrusted("findings", nonce) -%}
 {% for f in findings -%}
 - [{{ f.severity }}] {{ f.title }} ({{ f.location.path }}:{{ f.location.start_line }}, {{ f.cwe | join(",") }}, evidence: {{ f.evidence | map(attribute="kind") | join(", ") or "none" }})
+{% endfor -%}
+{% endfilter %}
 {% else -%}
 - none
-{% endfor %}
+{% endif -%}
 Generated tests: {{ tests_total }} total, {{ tests_passed }} passing on head, {{ pocs_reproduced }} proof-of-concept tests reproduced a vulnerability.

@@ -8,7 +8,7 @@ START -> load_context -+-> diff_analyzer -+-> plan_security -(Send xN)-> securit
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
@@ -17,6 +17,7 @@ from langgraph.types import RetryPolicy
 from prreview.domain import models as domain
 from prreview.graph import state as graph_state
 from prreview.graph.context import ReviewContext
+from prreview.graph.nodes._common import bounded_llm_time
 from prreview.graph.nodes.approval import (
     discard_review,
     hitl_gate,
@@ -41,6 +42,25 @@ from prreview.repo_config import (
     ReviewConfig,
 )
 
+# Wall-clock cap per node attempt (seconds): LangGraph aborts the whole run when one is exceeded.
+NODE_TIMEOUT_S: dict[str, float] = {
+    "load_context": 180,
+    "diff_analyzer": 300,
+    "static_scan": 900,
+    "security_review": 420,
+    "test_generator": 420,
+    "sandbox_executor": 2400,
+    "synthesizer": 300,
+}
+# LLM calls in these nodes give up earlier (LLMUnavailableError), so the node degrades instead.
+LLM_BUDGET_S: dict[str, float] = {
+    "diff_analyzer": 270,
+    "security_review": 390,
+    "test_generator": 390,
+    "sandbox_executor": 2370,
+    "synthesizer": 120,  # the summary must leave time to publish
+}
+
 
 def route_after_load(state: ReviewState) -> list[str] | str:
     if state.get("status") == "skipped":
@@ -51,6 +71,8 @@ def route_after_load(state: ReviewState) -> list[str] | str:
 def route_tests(state: ReviewState) -> str:
     config = state.get("config")
     if state.get("mode") != "full" or (config is not None and not config.agents.tests):
+        return "evidence_gate"
+    if state.get("scratchpad", {}).get("kill_switch"):
         return "evidence_gate"
     if not any(s.change.value != "deleted" for s in state.get("changed_symbols", [])):
         return "evidence_gate"
@@ -63,23 +85,30 @@ async def _noop(state: ReviewState) -> dict[str, Any]:
 
 def build_graph() -> StateGraph[ReviewState, ReviewContext, ReviewState, ReviewState]:
     g = StateGraph(ReviewState, context_schema=ReviewContext)
+
+    def llm_node(name: str, node: Any, **kwargs: Any) -> None:
+        g.add_node(name, bounded_llm_time(node, LLM_BUDGET_S[name]), timeout=NODE_TIMEOUT_S[name], **kwargs)
+
     g.add_node(
-        "load_context", load_context, retry_policy=RetryPolicy(max_attempts=3, initial_interval=2.0), timeout=180
+        "load_context",
+        load_context,
+        retry_policy=RetryPolicy(max_attempts=3, initial_interval=2.0),
+        timeout=NODE_TIMEOUT_S["load_context"],
     )
     g.add_node("report_skip", report_skip)
-    g.add_node("diff_analyzer", diff_analyzer, timeout=300)
-    g.add_node("static_scan", static_scan, timeout=900)
+    llm_node("diff_analyzer", diff_analyzer)
+    g.add_node("static_scan", static_scan, timeout=NODE_TIMEOUT_S["static_scan"])
     g.add_node("plan_security", plan_security)
     # Send() delivers a SecurityTask payload instead of the full state; the typed overloads cannot express that.
-    g.add_node("security_review", cast("Any", security_review), input_schema=SecurityTask, timeout=420)
+    llm_node("security_review", security_review, input_schema=SecurityTask)
     g.add_node("route_tests", _noop)
-    g.add_node("test_generator", test_generator, timeout=420)
-    g.add_node("sandbox_executor", sandbox_executor, timeout=2400)
+    llm_node("test_generator", test_generator)
+    llm_node("sandbox_executor", sandbox_executor)
     g.add_node("evidence_gate", evidence_gate)
     g.add_node("request_approval", request_approval)
     g.add_node("hitl_gate", hitl_gate)
     g.add_node("discard_review", discard_review)
-    g.add_node("synthesizer", synthesizer, timeout=300)
+    llm_node("synthesizer", synthesizer)
 
     g.add_edge(START, "load_context")
     g.add_conditional_edges("load_context", route_after_load, ["report_skip", "diff_analyzer", "static_scan"])

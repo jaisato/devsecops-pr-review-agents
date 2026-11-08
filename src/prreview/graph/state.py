@@ -83,6 +83,8 @@ class PublishResult(BaseModel):
 class FileGroup(BaseModel):
     group_id: str
     paths: list[str]
+    # Slice of a large file: the changed lines this group shows (a path absent here shows all its changed lines).
+    focus: dict[str, list[int]] = Field(default_factory=dict)
 
 
 class ReviewState(TypedDict, total=False):

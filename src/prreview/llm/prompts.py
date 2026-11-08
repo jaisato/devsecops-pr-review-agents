@@ -7,25 +7,35 @@ from typing import Any
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
+from prreview.guardrails.spotlight import wrap_untrusted
+
 PROMPT_VERSIONS: dict[str, str] = {
-    "diff_triage": "2026-11-07.1",
-    "security_review": "2026-11-07.1",
-    "test_generation": "2026-11-07.1",
-    "failure_classification": "2026-11-07.1",
-    "summary": "2026-11-07.1",
+    "diff_triage": "2026-11-08.1",
+    "security_review": "2026-11-08.1",
+    "test_generation": "2026-11-08.1",
+    "failure_classification": "2026-11-08.1",
+    "summary": "2026-11-08.1",
 }
+
+
+def _untrusted(value: Any, label: str, nonce: str) -> str:
+    return wrap_untrusted(label, str(value).strip("\n"), nonce)
 
 
 @cache
 def _env() -> Environment:
     # Prompts are plain text for an LLM, not HTML: autoescaping would corrupt code.
-    return Environment(  # noqa: S701  # nosec B701
+    env = Environment(  # noqa: S701  # nosec B701
         loader=PackageLoader("prreview.llm", "prompt_templates"),
         undefined=StrictUndefined,
         trim_blocks=False,
         lstrip_blocks=False,
         keep_trailing_newline=True,
     )
+    # Anything derived from the pull request is rendered through this filter (or wrapped by the caller),
+    # so it only ever reaches the model inside a nonce-delimited spotlight block.
+    env.filters["untrusted"] = _untrusted
+    return env
 
 
 def render(name: str, part: str, **context: Any) -> str:

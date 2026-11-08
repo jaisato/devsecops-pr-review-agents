@@ -8,11 +8,14 @@ offline evaluation.
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, TypeVar
 
+import httpx
+from langchain_core.exceptions import ModelError, ModelRefusalError
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ValidationError
 
@@ -37,6 +40,42 @@ class LLMOutputError(LLMError):
 
 class BudgetExceededError(LLMError):
     pass
+
+
+class LLMUnavailableError(LLMError):
+    """The provider did not answer: rate limit, server error, network failure or timeout."""
+
+
+# Provider SDK base exceptions. Only modules that are already imported can have raised them.
+_PROVIDER_ERRORS = (
+    ("google.genai.errors", "APIError"),
+    ("langchain_google_genai.chat_models", "ChatGoogleGenerativeAIError"),
+    ("google.api_core.exceptions", "GoogleAPIError"),
+    ("google.auth.exceptions", "TransportError"),
+    ("openai", "APIError"),
+    ("anthropic", "APIError"),
+)
+
+
+def _provider_error_types() -> tuple[type[BaseException], ...]:
+    found: list[type[BaseException]] = [ModelError, httpx.HTTPError, TimeoutError, ConnectionError]
+    for module_name, attribute in _PROVIDER_ERRORS:
+        candidate = getattr(sys.modules.get(module_name), attribute, None)
+        if isinstance(candidate, type) and issubclass(candidate, BaseException):
+            found.append(candidate)
+    return tuple(found)
+
+
+def translate_provider_error(task: str, exc: Exception) -> LLMError | None:
+    """Map a failure of the model call onto the ``LLMError`` contract the nodes degrade on.
+
+    Returns None for anything else (configuration and programming errors), which must propagate.
+    """
+    if isinstance(exc, ModelRefusalError):
+        return LLMOutputError(f"{task}: the model refused to answer")
+    if isinstance(exc, _provider_error_types()):
+        return LLMUnavailableError(f"{task}: provider unavailable ({exc.__class__.__name__})")
+    return None
 
 
 @dataclass
@@ -154,14 +193,27 @@ class LangChainLLM:
         last_error: Exception | None = None
         for attempt in range(2):
             started = time.perf_counter()
-            result = await runnable.ainvoke(messages, config=config)
+            try:
+                result = await runnable.ainvoke(messages, config=config)
+            except Exception as exc:
+                translated = translate_provider_error(task, exc)
+                if translated is None:
+                    raise
+                # A failed call is still a call: keep it in the per-review accounting (no tokens are reported).
+                self.meter.record(task, Usage(model=self._model_name(tier), latency_s=time.perf_counter() - started))
+                log.warning("llm_call_failed", task=task, attempt=attempt, error=exc.__class__.__name__)
+                raise translated from exc
             usage = self._usage(result.get("raw"), tier, time.perf_counter() - started)
             self.meter.record(task, usage)
             parsed = result.get("parsed")
-            if parsed is not None and result.get("parsing_error") is None:
-                value = parsed if isinstance(parsed, schema) else schema.model_validate(parsed)
-                return LLMResult(value=value, usage=usage)
             last_error = result.get("parsing_error")
+            if parsed is not None and last_error is None:
+                try:
+                    value = parsed if isinstance(parsed, schema) else schema.model_validate(parsed)
+                except ValidationError as exc:
+                    last_error = exc
+                else:
+                    return LLMResult(value=value, usage=usage)
             log.warning("llm_parse_failed", task=task, attempt=attempt, error=str(last_error)[:300])
             messages = [
                 *messages,
@@ -232,7 +284,17 @@ class ScriptedLLM:
                 item = self.default
             else:
                 raise LLMOutputError(f"no scripted response for {task}")
-        value = item(system, user, schema) if callable(item) and not isinstance(item, BaseModel) else item
+        try:
+            value = item(system, user, schema) if callable(item) and not isinstance(item, BaseModel) else item
+        except LLMError:
+            raise
+        except Exception as exc:
+            # Same contract as LangChainLLM: a scripted provider failure surfaces as an LLMError.
+            translated = translate_provider_error(task, exc)
+            if translated is None:
+                raise
+            self.meter.record(task, Usage(model=f"scripted-{tier}"))
+            raise translated from exc
         try:
             parsed = (
                 value

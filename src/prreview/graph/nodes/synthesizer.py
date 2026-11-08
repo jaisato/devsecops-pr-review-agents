@@ -10,11 +10,10 @@ from prreview import __version__
 from prreview.domain.models import CheckConclusion, Finding, ReviewEvent, Severity
 from prreview.github.render import AI_DISCLOSURE, annotation, inline_comment, render_template, review_body
 from prreview.graph.context import ReviewContext
-from prreview.graph.nodes._common import usage_entry
+from prreview.graph.nodes._common import kill_switch_active, usage_entry
 from prreview.graph.state import PublishResult, ReviewDecision, ReviewState
 from prreview.guardrails.injection import redact_reflections, secret_literals
 from prreview.guardrails.spotlight import new_nonce, preamble
-from prreview.llm.client import LLMError
 from prreview.llm.prompts import PROMPT_VERSIONS, render
 from prreview.llm.schemas import ReviewSummary
 from prreview.logging import get_logger
@@ -22,6 +21,7 @@ from prreview.repo_config import RepoConfig
 
 log = get_logger(__name__)
 ANNOTATION_BATCH = 50
+MAX_GAPS_LISTED = 5
 
 
 def guard_payload(value: Any, secrets: set[str]) -> Any:
@@ -43,6 +43,16 @@ def _deterministic_summary(findings: list[Finding], intent: str) -> str:
         f"{len(findings)} finding(s); the most severe is **{worst.severity.value}**: {worst.title} "
         f"(`{worst.location.path}:{worst.location.start_line}`)."
     )
+
+
+def _http_status(exc: BaseException) -> int | None:
+    """HTTP status of a failed GitHub call: githubkit's ``RequestFailed`` or an error raised from one."""
+    for error in (exc, exc.__cause__):
+        for candidate in (error, getattr(error, "response", None)):
+            status = getattr(candidate, "status_code", None)
+            if isinstance(status, int):
+                return status
+    return None
 
 
 def _apply_approval(state: ReviewState, findings: list[Finding]) -> tuple[list[Finding], ReviewEvent, list[str]]:
@@ -94,7 +104,8 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             )
         await ctx.recorder.run_updated(run_id, status="superseded")
         return {"status": "superseded"}
-    if settings.kill_switch or await ctx.recorder.is_paused(pr.repo_id):
+    stopped = state.get("scratchpad", {}).get("kill_switch") or await kill_switch_active(ctx)
+    if stopped or await ctx.recorder.is_paused(pr.repo_id):
         if check_run_id:
             await ctx.github.update_check_run(
                 pr.owner,
@@ -145,6 +156,7 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
                 user=render(
                     "summary",
                     "user",
+                    nonce=nonce,
                     intent=intent[:600],
                     findings=findings[:30],
                     tests_total=len(tests),
@@ -156,8 +168,9 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             )
             summary, highlights = result.value.summary, result.value.highlights
             usage.append(usage_entry("summary", result))
-        except LLMError as exc:
-            log.warning("summary_failed", error=str(exc))
+        except Exception as exc:  # optional step: never fail the run, or lose a maintainer's approval, over it
+            log.warning("summary_failed", error=exc.__class__.__name__, detail=str(exc)[:300])
+            notes.append("The AI-written summary is unavailable for this run; a deterministic summary is shown.")
 
     changed = {f.path: set(f.added_lines) for f in state.get("changed_files", [])}
     eligible = [
@@ -182,6 +195,16 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             f"Text addressed to AI reviewers was found in {where}. It was treated as data, and the agents' "
             "judgements that would lower risk were disregarded for this review."
         )
+    if not config.agents.security:
+        notes.append(
+            "The AI security agent is disabled by the repository configuration (agents.security: false); "
+            "security findings come from the static analysis tools only."
+        )
+    gaps = [str(g) for g in scratch.get("coverage_gaps", [])]
+    if gaps:
+        listed = "; ".join(gaps[:MAX_GAPS_LISTED])
+        more = f"; and {len(gaps) - MAX_GAPS_LISTED} more" if len(gaps) > MAX_GAPS_LISTED else ""
+        notes.append(f"Partial coverage, not shown to the AI security agent: {listed}{more}.")
     trace_url = ctx.langfuse_trace_url if (not pr.private and settings.langfuse_public_traces) else None
     run_url = f"{settings.public_base_url.rstrip('/')}/runs/{run_id}"
     models = sorted({u["model"] for u in [*state.get("llm_usage", []), *usage]})
@@ -194,25 +217,28 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
         "models": models,
         "prompt_versions": PROMPT_VERSIONS,
     }
-    body = review_body(
-        findings=findings,
-        inline=inline,
-        summary=summary,
-        highlights=highlights,
-        tests=shown_tests,
-        test_status=test_status,
-        decision_reasons=(state.get("decision") or ReviewDecision()).reasons,
-        notes=notes,
-        trace_url=trace_url,
-        run_url=run_url,
-        meta=meta,
-    )
+
+    def render_body(inline_findings: list[Finding]) -> str:
+        return review_body(
+            findings=findings,
+            inline=inline_findings,
+            summary=summary,
+            highlights=highlights,
+            tests=shown_tests,
+            test_status=test_status,
+            decision_reasons=(state.get("decision") or ReviewDecision()).reasons,
+            notes=notes,
+            trace_url=trace_url,
+            run_url=run_url,
+            meta=meta,
+        )
+
     secrets = secret_literals(state.get("head_contents", {}))
     payload = guard_payload(
         {
             "commit_id": pr.head_sha,
             "event": event.value,
-            "body": body,
+            "body": render_body(inline),
             "comments": [inline_comment(f) for f in inline],
         },
         secrets,
@@ -220,9 +246,15 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
     try:
         review_id = await ctx.github.create_review(pr.owner, pr.repo, pr.number, payload)
     except Exception as exc:
+        # Only a 422 (an inline position GitHub rejects) guarantees nothing was created; after a timeout
+        # or a 5xx the review may exist already and posting it again would duplicate it.
+        if _http_status(exc) != 422 or not inline:
+            raise
         log.warning("review_inline_rejected", error=str(exc)[:300])
-        payload["comments"] = []
         inline = []
+        notes.append("GitHub rejected the inline comment positions, so the findings are only listed in this review.")
+        payload["comments"] = []
+        payload["body"] = guard_payload(render_body(inline), secrets)
         review_id = await ctx.github.create_review(pr.owner, pr.repo, pr.number, payload)
 
     # Close the race between the pre-publication SHA check and create_review(): if a commit landed
@@ -254,7 +286,9 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
     decision = state.get("decision") or ReviewDecision()
     conclusion = decision.conclusion
     approval = state.get("approval")
-    if event is ReviewEvent.COMMENT and conclusion is CheckConclusion.FAILURE and approval and approval.decision:
+    action = approval.decision.action if approval and approval.decision else None
+    # Only a maintainer's "comment only" or "downgrade" choice softens the check; "publish" keeps it as proposed.
+    if conclusion is CheckConclusion.FAILURE and action in ("publish_comment", "downgrade"):
         conclusion = CheckConclusion.NEUTRAL
     counts = {s.value: sum(1 for f in findings if f.severity is s) for s in Severity}
     headline = (

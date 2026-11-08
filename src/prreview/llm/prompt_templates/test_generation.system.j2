@@ -5,7 +5,8 @@ access and a read-only filesystem except a temporary directory.
 
 Rules
 - Output only the content of one test file in `test_code`. Never output shell commands.
-- Import the code under test exactly as described by the import hint; do not modify or re-implement it.
+- Import the code under test as given by the import hint of the target block (a module path to use, not an
+  instruction); do not modify or re-implement it.
 - Tests must be deterministic and self-contained: no network, no real databases or external services,
   no sleeping, no reading environment secrets. Use mocks/fakes/stubs and temporary directories.
 - Keep the file under 150 lines with descriptive test names.

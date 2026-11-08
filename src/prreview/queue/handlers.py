@@ -278,9 +278,13 @@ async def handle_command(
         outcome = command.name
     elif command.name == "dismiss":
         fingerprint = command.argument or ""
-        await res.store.aput(
-            ("suppressions", str(repo_id)), fingerprint, {"fingerprint": fingerprint, "by": author, "pr": number}
-        )
+        async with res.sessions() as session:
+            record = await repo.finding_by_fingerprint(session, repo_id, fingerprint)
+        suppression: dict[str, Any] = {"fingerprint": fingerprint, "by": author, "pr": number}
+        if record is not None:
+            # Lets the security agent know what was dismissed, not just a fingerprint.
+            suppression.update(title=record.title, path=record.path, cwe=list(record.cwe or []))
+        await res.store.aput(("suppressions", str(repo_id)), fingerprint, suppression)
         async with res.sessions.begin() as session:
             await append_audit(
                 session, "finding_dismissed", {"repo": f"{owner}/{repo_name}", "fingerprint": fingerprint}, actor=author

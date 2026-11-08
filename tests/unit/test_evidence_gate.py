@@ -38,6 +38,7 @@ def findings(draw: st.DrawFn) -> Finding:
         cwe=[draw(st.sampled_from(["CWE-89", "CWE-79", "CWE-798", "CWE-362"]))],
         location=Location(path=draw(st.sampled_from(["a.py", "b.ts"])), start_line=draw(st.integers(1, 40))),
         evidence=[Evidence(kind=k, detail="d") for k in kinds],
+        needs_verification=draw(st.booleans()),
         fingerprint=f"fp-{draw(st.integers(0, 50))}",
     )
 
@@ -47,9 +48,11 @@ def findings(draw: st.DrawFn) -> Finding:
     static=st.lists(findings(), max_size=8),
     llm=st.lists(findings(), max_size=8),
     verdict=st.sampled_from([None, "true_positive", "false_positive", "uncertain"]),
+    threshold=st.sampled_from(["critical", "high", "never"]),
 )
-def test_no_critical_without_deterministic_evidence(static, llm, verdict):
+def test_no_critical_without_deterministic_evidence(static, llm, verdict, threshold):
     verdicts = {f.id: {"verdict": verdict} for f in static} if verdict else {}
+    config = RepoConfig.model_validate({"review": {"request_changes_on": threshold}})
     final, decision = apply_evidence_policy(
         static=static,
         llm=llm,
@@ -59,7 +62,7 @@ def test_no_critical_without_deterministic_evidence(static, llm, verdict):
         test_verdicts={},
         base_results={},
         suppressed_fingerprints=set(),
-        config=RepoConfig(),
+        config=config,
     )
     for f in final:
         if f.severity is Severity.CRITICAL:
@@ -69,6 +72,13 @@ def test_no_critical_without_deterministic_evidence(static, llm, verdict):
             assert f.confidence >= 0.35
     assert decision.counts["critical"] == sum(1 for f in final if f.severity is Severity.CRITICAL)
     assert decision.needs_approval == (decision.counts["critical"] > 0 or decision.event.value == "REQUEST_CHANGES")
+    if decision.event.value == "REQUEST_CHANGES":
+        # A blocking review always rests on undisputed deterministic evidence at or above the threshold.
+        assert threshold != "never"
+        assert any(
+            f.severity.at_least(Severity(threshold)) and f.has_deterministic_evidence and not f.needs_verification
+            for f in final
+        )
 
 
 def _f(**kw) -> Finding:
@@ -309,7 +319,12 @@ def test_explicit_relation_to_an_unrelated_finding_does_not_merge():
 
 
 def test_decide_honours_repo_thresholds():
-    high = _f(severity=Severity.HIGH, source=FindingSource.SAST, confidence=0.9)
+    high = _f(
+        severity=Severity.HIGH,
+        source=FindingSource.SAST,
+        confidence=0.9,
+        evidence=[Evidence(kind=EvidenceKind.SAST_HIGH_CONFIDENCE, detail="B608")],
+    )
     cfg = parse_repo_config("review:\n  request_changes_on: high\n")
     decision = decide([high], cfg)
     assert decision.event.value == "REQUEST_CHANGES" and decision.needs_approval

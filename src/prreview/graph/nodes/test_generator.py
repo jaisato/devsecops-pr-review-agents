@@ -173,6 +173,7 @@ async def _generate(
             user=render(
                 "test_generation",
                 "user",
+                nonce=nonce,
                 path=symbol.path,
                 symbol=symbol.qualified_name,
                 kind=symbol.kind.value,
