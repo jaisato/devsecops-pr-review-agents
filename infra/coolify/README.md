@@ -67,9 +67,9 @@ after 35 days.
 4. **Domains**: service `api` -> `https://<domain>:8000` (the port tells Traefik the container
    port; clients use 443). Leave every other service without a domain.
 5. **Deploy**, then check: `curl -fsS https://<domain>/healthz` and `https://<domain>/readyz`.
-6. Images come from GHCR. Keep the packages public; if they must be private, run
-   `sudo docker login ghcr.io` on the **app VM only** with a `read:packages` token (never on the
-   runner).
+6. Images come from GHCR. Packages published from the private repository are private: make them
+   public or log in as root on both VMs with a read-only pull credential, never stored in a
+   container environment ([deploy.md](../../docs/runbooks/deploy.md#ghcr-access)).
 
 ## 4. Scheduled PostgreSQL backups (35-day retention)
 
@@ -94,21 +94,22 @@ Repeat for GlitchTip's `postgres` with a daily schedule. The independent fallbac
 1. Keys & Tokens -> **API tokens**: create `github-actions-deploy` with the **deploy** permission only.
 2. The resource's **Webhooks** page shows the deploy URL
    (`https://coolify.<domain>/api/v1/deploy?uuid=<resource-uuid>&force=false`).
-3. GitHub -> repository -> Settings -> Environments -> `production` (required reviewers), secrets
-   `COOLIFY_API_TOKEN` and `COOLIFY_DEPLOY_WEBHOOK`.
-4. After CI has pushed the images, the deploy job calls:
+3. GitHub -> repository -> Settings -> Environments -> `production`: **Deployment branches and
+   tags** limited to the tag pattern `v*`, secrets `COOLIFY_API_TOKEN` and `COOLIFY_DEPLOY_WEBHOOK`.
+   Required reviewers are not available for private repositories on GitHub Pro; add them once the
+   repository is public. Then set the repository variable `COOLIFY_DEPLOY_ENABLED=true`.
+4. For each release tag, once every image is scanned, pushed and tagged, the `deploy` job of
+   `.github/workflows/release.yml` fails early if a secret is missing, then calls:
 
-   ```yaml
-   - name: Deploy to Coolify
-     env:
-       COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
-       COOLIFY_DEPLOY_WEBHOOK: ${{ secrets.COOLIFY_DEPLOY_WEBHOOK }}
-     run: curl --fail-with-body -sS -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" "${COOLIFY_DEPLOY_WEBHOOK}"
+   ```bash
+   curl --fail-with-body -sS --proto '=https' -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" "${COOLIFY_DEPLOY_WEBHOOK}"
    ```
 
-   To deploy an immutable tag instead of `latest`, first set `PRREVIEW_IMAGE_TAG` through the
-   Coolify API (`PATCH /api/v1/services/<uuid>/envs`, see Coolify's API reference) and then call
-   the webhook. Coolify pulls the images, runs `migrate`, then restarts `api` and `worker`.
+   Coolify pulls the images, runs `migrate`, then restarts `api` and `worker`, using its current
+   `PRREVIEW_IMAGE_TAG` (`latest` follows the newest release). To deploy by digest, set
+   `PRREVIEW_IMAGE_TAG=<tag>@sha256:<digest>` (digest in the release job summary), or let the job
+   set it through the API with the optional `COOLIFY_SERVICE_UUID` variable (the token then needs
+   the **write** permission, see [deploy.md](../../docs/runbooks/deploy.md#release-pipeline)).
    Optionally restrict API access by source IP in Coolify's settings.
 
 ## 6. GlitchTip

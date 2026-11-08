@@ -23,7 +23,7 @@ PG=$(svc postgres)
 | Gemini API key | Google + Coolify `PRREVIEW_GOOGLE_API_KEY` | none |
 | Langfuse keys | Langfuse + Coolify `PRREVIEW_LANGFUSE_*` | none |
 | Database password | PostgreSQL role + Coolify `POSTGRES_PASSWORD`, `PRREVIEW_DATABASE_URL` | ~1 min |
-| Also | GlitchTip DSN, Coolify API token, Object Storage keys, Hetzner API token, SMTP | none |
+| Also | GlitchTip DSN, Coolify API token, GHCR pull token, Object Storage keys, Hetzner API token, SMTP | none |
 
 ## GitHub App private key
 
@@ -101,6 +101,9 @@ connections keep working until the redeploy; new ones need the new password. Run
   redeploy, disable the old key. GlitchTip's own `SECRET_KEY` rotation logs everyone out.
 - **Coolify API token** (GitHub Actions deploy): create a new token with the *deploy* permission,
   update the `COOLIFY_API_TOKEN` environment secret in GitHub, revoke the old token.
+- **GHCR pull token** (only with private packages): create a new classic token with just
+  `read:packages`, log in again as root on both VMs ([deploy.md](deploy.md#ghcr-access)), check a
+  pull (`sudo systemctl reload prreview-runner` on the runner), revoke the old token.
 - **Object Storage keys**: create new credentials in the Hetzner Console, update Coolify's S3
   storage (Validate) and `/etc/prreview/backup.env`, run a backup, delete the old credentials.
 - **Hetzner API token**: create a new token in the Hetzner Console, update the password manager

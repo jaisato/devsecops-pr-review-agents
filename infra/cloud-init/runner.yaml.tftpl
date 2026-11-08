@@ -264,7 +264,8 @@ write_files:
         images="$(printf '%s\n' ghcr.io/jaisato/devsecops-pr-review-agents/sandbox-{tools,python,node}:latest)"
       fi
       while IFS= read -r image; do
-        [[ -n "$image" ]] && docker pull --quiet "$image" >/dev/null
+        [[ -z "$image" ]] || docker pull --quiet "$image" >/dev/null ||
+          fail "cannot pull $image: private GHCR packages need docker login as root (deploy runbook, GHCR access)"
       done <<<"$images"
 
   - path: /etc/systemd/system/prreview-runner.service
