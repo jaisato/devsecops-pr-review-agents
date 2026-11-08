@@ -14,7 +14,6 @@ from prreview.graph.nodes._common import usage_entry
 from prreview.graph.state import PublishResult, ReviewDecision, ReviewState
 from prreview.guardrails.injection import redact_reflections, secret_literals
 from prreview.guardrails.spotlight import new_nonce, preamble
-from prreview.llm.client import LLMError
 from prreview.llm.prompts import PROMPT_VERSIONS, render
 from prreview.llm.schemas import ReviewSummary
 from prreview.logging import get_logger
@@ -156,8 +155,9 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             )
             summary, highlights = result.value.summary, result.value.highlights
             usage.append(usage_entry("summary", result))
-        except LLMError as exc:
-            log.warning("summary_failed", error=str(exc))
+        except Exception as exc:  # optional step: never fail the run, or lose a maintainer's approval, over it
+            log.warning("summary_failed", error=exc.__class__.__name__, detail=str(exc)[:300])
+            notes.append("The AI-written summary is unavailable for this run; a deterministic summary is shown.")
 
     changed = {f.path: set(f.added_lines) for f in state.get("changed_files", [])}
     eligible = [
