@@ -1,0 +1,74 @@
+name: local environment
+
+# Builds the local Docker environment (docker-compose.dev.yml) like a contributor would and runs the
+# offline demo end to end: GitHub simulator -> api -> queue -> worker -> sandbox runner -> simulator.
+on:
+  pull_request:
+    paths:
+      - .env.example
+      - .github/workflows/local-env.yml
+      - Dockerfile
+      - Makefile
+      - docker-compose.dev.yml
+      - evals/datasets/**
+      - infra/dev/**
+      - pyproject.toml
+      - redteam/corpus/**
+      - sandbox_images/**
+      - scripts/dev-env.sh
+      - src/**
+      - uv.lock
+  push:
+    branches: [main]
+    paths:
+      - .env.example
+      - .github/workflows/local-env.yml
+      - Dockerfile
+      - Makefile
+      - docker-compose.dev.yml
+      - evals/datasets/**
+      - infra/dev/**
+      - pyproject.toml
+      - redteam/corpus/**
+      - sandbox_images/**
+      - scripts/dev-env.sh
+      - src/**
+      - uv.lock
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: local-env-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compose-demo:
+    name: docker compose stack + offline demo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: create .env and the throwaway simulator App key
+        run: make dev-env
+      - name: validate the compose file
+        run: docker compose -f docker-compose.dev.yml config --quiet
+      - name: build the images and start the stack
+        run: make dev-up
+      - name: demo - a deterministic SAST finding is published as a review (LLM disabled)
+        run: make demo CASE=py-sqli-001 DEMO_ARGS="--expect-findings --expect-conclusion neutral"
+      - name: demo - a critical finding waits for the maintainer, then is published
+        run: |
+          make demo CASE=ts-secret-001 DEMO_ARGS="--expect-conclusion action_required"
+          make demo-approve DEMO_ARGS="--expect-findings --expect-conclusion failure"
+      - name: service logs
+        if: failure()
+        run: |
+          docker compose -f docker-compose.dev.yml ps --all
+          docker compose -f docker-compose.dev.yml logs --no-color --timestamps --tail=300
+      - name: tear down
+        if: always()
+        run: make dev-reset
