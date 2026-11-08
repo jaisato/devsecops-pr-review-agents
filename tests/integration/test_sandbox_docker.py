@@ -333,3 +333,51 @@ def test_repository_conftest_cannot_tamper_with_generated_tests(executor):
     run = _run_python(executor, files, tests, "tamper-0001").tests
     assert run is not None
     assert [(c.outcome, c.failure_kind) for c in run.cases] == [(TestOutcome.PASSED, None)], run.log_tail
+
+
+PROXY_PROBE = r"""
+import json, socket
+
+def ask(request):
+    with socket.create_connection(("172.30.0.2", 3128), timeout=20) as conn:
+        conn.sendall(request.encode())
+        head = conn.recv(4096).decode("latin-1")
+    status = head.split("\r\n", 1)[0].split(" ")[1]
+    # Squid's own refusals carry "X-Squid-Error: ERR_ACCESS_DENIED"; anything else came from upstream.
+    return "denied" if "ERR_ACCESS_DENIED" in head else status
+
+results = {
+    name: ask(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n")
+    for name, target in [
+        ("registry", "pypi.org:443"),
+        ("subdomain", "test.pypi.org:443"),
+        ("other_domain", "example.com:443"),
+        ("ip_literal", "151.101.0.223:443"),
+        ("metadata", "169.254.169.254:443"),
+        ("other_port", "pypi.org:80"),
+    ]
+}
+results["plain_http"] = ask("GET http://nodejs.org/ HTTP/1.1\r\nHost: nodejs.org\r\n\r\n")
+print(json.dumps(results))
+"""
+
+
+def test_egress_proxy_only_tunnels_https_to_the_exact_registry_hosts(egress):
+    sandbox = ["--network", "prreview-sandbox-egress", "--cap-drop", "ALL", "--read-only", "--user", "10001:10001"]
+    probe = subprocess.run(
+        ["docker", "run", "--rm", *sandbox, IMAGES["image_python"], "python", "-c", PROXY_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+    assert json.loads(probe.stdout.strip().splitlines()[-1]) == {
+        "registry": "200",
+        "subdomain": "denied",
+        "other_domain": "denied",
+        "ip_literal": "denied",
+        "metadata": "denied",
+        "other_port": "denied",
+        "plain_http": "denied",
+    }
