@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% if refresh is defined and refresh %}<meta http-equiv="refresh" content="{{ refresh }}">{% endif %}
+  <title>{% block title %}GitHub simulator{% endblock %} - prreview (development)</title>
+  <link rel="stylesheet" href="/static/sim.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">prreview &middot; GitHub simulator</a>
+  <span class="warning">development only &middot; no authentication &middot; state kept in memory</span>
+  {% if dashboard_url is defined and dashboard_url %}<a href="{{ dashboard_url }}">review dashboard</a>{% endif %}
+</header>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

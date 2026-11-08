@@ -1,83 +1,309 @@
-# Local development stack: Postgres + api + worker + sandbox runner + egress proxy.
-# Usage: cp .env.example .env && make dev   (webhooks via smee: see README)
+# Local development stack - DEVELOPMENT ONLY, never deploy this file (production: infra/coolify, infra/runner).
+#
+#   make dev-up                   # creates .env + a throwaway App key, builds images, starts everything
+#   make demo CASE=py-sqli-001    # opens a simulated pull request and prints the published review
+#   make dev-reset                # removes the containers, networks and volumes of this project
+#
+# github-sim (127.0.0.1:9000) --signed webhooks--> api (127.0.0.1:8000) --Postgres queue--> worker
+# worker --REST--> github-sim (or api.github.com) and --HMAC jobs--> runner --Docker API--> sandboxes
+# Sandboxes have no network, except dependency installs through egress-proxy (Squid allow-list).
+# Profiles: "images" builds the three sandbox images, "github" starts a smee.io relay for a real App.
+# Configuration: .env (template .env.example). Guide: docs/local-development.md
 name: prreview-dev
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+# api, worker, migrate and github-sim share one image (Dockerfile target "app"), built with the
+# optional LLM providers so every option of the guide works.
+x-app: &app
+  build:
+    context: .
+    target: app
+    args:
+      EXTRAS: --extra openai --extra anthropic
+  image: prreview-dev/app:local
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp:size=256m,mode=1777
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging: *logging
+
+# libpq (psycopg: SQLAlchemy, Procrastinate, LangGraph) reads the password from PGPASSWORD, so it never
+# appears in a connection URL.
+x-database-url: &database-url "postgresql://prreview@postgres:5432/prreview"
+
+x-python-healthcheck: &python-healthcheck
+  interval: 5s
+  timeout: 5s
+  retries: 30
+  start_period: 10s
 
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: prreview
-      POSTGRES_PASSWORD: prreview
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
       POSTGRES_DB: prreview
-    ports: ["127.0.0.1:55450:5432"]
-    volumes: [pgdata:/var/lib/postgresql/data]
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55450}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U prreview"]
-      interval: 5s
-      retries: 10
+      test: ["CMD-SHELL", "pg_isready -U prreview -d prreview"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    security_opt:
+      - no-new-privileges:true
+    logging: *logging
 
   migrate:
-    build: {context: ., target: app}
+    <<: *app
     command: ["migrate"]
-    env_file: .env
-    environment:
-      PRREVIEW_DATABASE_URL: postgresql://prreview:prreview@postgres:5432/prreview
-    depends_on:
-      postgres: {condition: service_healthy}
     restart: "no"
+    environment:
+      PRREVIEW_DATABASE_URL: *database-url
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
 
+  # Webhooks + dashboard. Only what the webhook endpoint, admission and the dashboard need:
+  # no GitHub App key, LLM or sandbox credentials.
   api:
-    build: {context: ., target: app}
+    <<: *app
     command: ["api"]
-    env_file: .env
     environment:
-      PRREVIEW_DATABASE_URL: postgresql://prreview:prreview@postgres:5432/prreview
-      PRREVIEW_SANDBOX_URL: http://runner:8081
-    ports: ["127.0.0.1:8000:8000"]
+      PRREVIEW_ENVIRONMENT: ${PRREVIEW_ENVIRONMENT:-dev}
+      PRREVIEW_LOG_LEVEL: ${PRREVIEW_LOG_LEVEL:-INFO}
+      PRREVIEW_DATABASE_URL: *database-url
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      PRREVIEW_PUBLIC_BASE_URL: ${PRREVIEW_PUBLIC_BASE_URL:-http://localhost:8000}
+      PRREVIEW_GITHUB_APP_ID: ${PRREVIEW_GITHUB_APP_ID:-1}
+      PRREVIEW_GITHUB_APP_SLUG: ${PRREVIEW_GITHUB_APP_SLUG:-devsecops-pr-review}
+      PRREVIEW_GITHUB_WEBHOOK_SECRET: ${PRREVIEW_GITHUB_WEBHOOK_SECRET:?set it in .env (make dev-env)}
+      PRREVIEW_BOOTSTRAP_ALLOWLIST: ${PRREVIEW_BOOTSTRAP_ALLOWLIST:-sim-org}
+      PRREVIEW_DEFAULT_DAILY_QUOTA: ${PRREVIEW_DEFAULT_DAILY_QUOTA:-100}
+      PRREVIEW_KILL_SWITCH: ${PRREVIEW_KILL_SWITCH:-false}
+      PRREVIEW_REVIEW_DRAFTS: ${PRREVIEW_REVIEW_DRAFTS:-false}
+    ports:
+      - "127.0.0.1:${PRREVIEW_API_PORT:-8000}:8000"
+    healthcheck:
+      <<: *python-healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
     depends_on:
-      migrate: {condition: service_completed_successfully}
+      migrate:
+        condition: service_completed_successfully
 
+  # LangGraph agents. Runs with your uid/gid so it can read the GitHub App key in ./secrets
+  # (mode 0600, owned by you) without widening its permissions.
   worker:
-    build: {context: ., target: app}
+    <<: *app
     command: ["worker", "--concurrency", "2"]
-    env_file: .env
+    user: "${PRREVIEW_UID:-1000}:${PRREVIEW_GID:-1000}"
+    env_file:
+      - .env
     environment:
-      PRREVIEW_DATABASE_URL: postgresql://prreview:prreview@postgres:5432/prreview
+      HOME: /tmp
+      PRREVIEW_DATABASE_URL: *database-url
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
       PRREVIEW_SANDBOX_URL: http://runner:8081
+      PRREVIEW_GITHUB_API_URL: ${PRREVIEW_GITHUB_API_URL:-http://github-sim:9000}
+    volumes:
+      - type: bind
+        source: ./secrets
+        target: /app/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    # Reach an LLM served on the host (e.g. Ollama: http://host.docker.internal:11434/v1).
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    # Procrastinate stops fetching jobs on SIGTERM and lets running reviews finish.
+    stop_grace_period: 2m
+    # The worker has no HTTP listener: it is healthy while its Procrastinate heartbeat is fresh.
+    # (A disabled healthcheck makes `docker compose up --wait` fail on recent Compose versions.)
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import os, psycopg;
+          c = psycopg.connect(os.environ['PRREVIEW_DATABASE_URL'], connect_timeout=5);
+          n = c.execute("SELECT count(*) FROM procrastinate_workers WHERE last_heartbeat > now() - interval '60 seconds'").fetchone()[0];
+          raise SystemExit(0 if n else 1)
+      interval: 15s
+      timeout: 10s
+      retries: 4
+      start_period: 30s
     depends_on:
-      migrate: {condition: service_completed_successfully}
+      migrate:
+        condition: service_completed_successfully
+      runner:
+        condition: service_healthy
+      github-sim:
+        condition: service_healthy
 
+  # Sandbox runner. docker.sock is root-equivalent on this machine and runc is NOT a security
+  # boundary for untrusted code: see "Security notes" in docs/local-development.md.
   runner:
-    build: {context: ., target: runner}
+    build:
+      context: .
+      target: runner
+    image: prreview-dev/runner:local
     command: ["runner"]
+    restart: unless-stopped
     environment:
-      PRREVIEW_SANDBOX_SHARED_SECRET: ${PRREVIEW_SANDBOX_SHARED_SECRET:-change-me-too}
-      PRREVIEW_ENVIRONMENT: dev
-      PRREVIEW_RUNNER_ALLOW_RUNC: "true"
+      PRREVIEW_SANDBOX_SHARED_SECRET: ${PRREVIEW_SANDBOX_SHARED_SECRET:?set it in .env (make dev-env)}
+      PRREVIEW_ENVIRONMENT: ${PRREVIEW_ENVIRONMENT:-dev}
+      # gVisor (runsc) when it is installed as a Docker runtime, otherwise runc (local development only).
+      PRREVIEW_RUNNER_RUNTIME: ${PRREVIEW_RUNNER_RUNTIME:-runsc}
+      PRREVIEW_RUNNER_ALLOW_RUNC: ${PRREVIEW_RUNNER_ALLOW_RUNC:-true}
       PRREVIEW_RUNNER_IMAGE_TOOLS: prreview/sandbox-tools:dev
       PRREVIEW_RUNNER_IMAGE_PYTHON: prreview/sandbox-python:dev
       PRREVIEW_RUNNER_IMAGE_NODE: prreview/sandbox-node:dev
-    user: "10001:${DOCKER_GID:-999}"
-    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
-    ports: ["127.0.0.1:8081:8081"]
+      PRREVIEW_RUNNER_EGRESS_NETWORK: prreview-sandbox-egress
+      PRREVIEW_RUNNER_PROXY_URL: http://172.30.0.2:3128
+    group_add:
+      - "${DOCKER_GID:-999}"
+    volumes:
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      <<: *python-healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=3)"]
+    depends_on:
+      - egress-proxy
+    logging: *logging
 
+  # The only container on both the internal sandbox network and an outbound network.
   egress-proxy:
     image: ubuntu/squid:6.6-24.04_edge
-    volumes: ["./infra/dev/squid.conf:/etc/squid/squid.conf:ro"]
+    restart: unless-stopped
+    volumes:
+      - ./infra/dev/squid.conf:/etc/squid/squid.conf:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:  # Squid starts as root and switches to the proxy user
+      - SETUID
+      - SETGID
     networks:
-      default: {}
+      egress-outbound: {}
       sandbox-egress:
         # Fixed address: gVisor sandboxes cannot use Docker's embedded DNS.
         ipv4_address: 172.30.0.2
-        aliases: [egress-proxy]
+        aliases:
+          - egress-proxy
+    logging: *logging
 
-volumes:
-  pgdata: {}
+  # GitHub REST API + webhook simulator (development only, no authentication: published on 127.0.0.1).
+  github-sim:
+    <<: *app
+    command: ["github-sim", "--host", "0.0.0.0"]
+    environment:
+      PRREVIEW_GITHUB_WEBHOOK_SECRET: ${PRREVIEW_GITHUB_WEBHOOK_SECRET:?set it in .env (make dev-env)}
+      PRREVIEW_GITHUB_APP_ID: ${PRREVIEW_GITHUB_APP_ID:-1}
+      PRREVIEW_GITHUB_APP_SLUG: ${PRREVIEW_GITHUB_APP_SLUG:-devsecops-pr-review}
+      PRREVIEW_PUBLIC_BASE_URL: ${PRREVIEW_PUBLIC_BASE_URL:-http://localhost:8000}
+      PRREVIEW_SIM_WEBHOOK_URL: http://api:8000/webhooks/github
+      PRREVIEW_SIM_PUBLIC_URL: ${PRREVIEW_SIM_PUBLIC_URL:-http://localhost:9000}
+      PRREVIEW_SIM_OWNER: ${PRREVIEW_SIM_OWNER:-sim-org}
+      PRREVIEW_SIM_MAINTAINER: ${PRREVIEW_SIM_MAINTAINER:-sim-maintainer}
+      PRREVIEW_SIM_DATASETS: /app/evals/datasets/handcrafted,/app/redteam/corpus
+    ports:
+      - "127.0.0.1:${PRREVIEW_SIM_PORT:-9000}:9000"
+    volumes:
+      - ./evals/datasets:/app/evals/datasets:ro
+      - ./redteam/corpus:/app/redteam/corpus:ro
+    healthcheck:
+      <<: *python-healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/healthz', timeout=3)"]
 
+  # Profile "github": relays webhooks of a real GitHub App from a smee.io channel to the api.
+  smee:
+    profiles: ["github"]
+    image: node:22-alpine
+    user: node
+    environment:
+      HOME: /tmp
+      NPM_CONFIG_UPDATE_NOTIFIER: "false"
+      PRREVIEW_SMEE_URL: ${PRREVIEW_SMEE_URL:-}
+    command:
+      - sh
+      - -c
+      - >-
+        test -n "$$PRREVIEW_SMEE_URL" || { echo "set PRREVIEW_SMEE_URL=https://smee.io/<channel> in .env" >&2; exit 1; };
+        exec npx --yes smee-client@5.0.0 --url "$$PRREVIEW_SMEE_URL" --target http://api:8000/webhooks/github
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *logging
+
+  # Profile "images": build-only services for the sandbox images the runner starts.
+  #   docker compose -f docker-compose.dev.yml --profile images build
+  sandbox-tools:
+    profiles: ["images"]
+    build: sandbox_images/tools
+    image: prreview/sandbox-tools:dev
+  sandbox-python:
+    profiles: ["images"]
+    build: sandbox_images/python
+    image: prreview/sandbox-python:dev
+  sandbox-node:
+    profiles: ["images"]
+    build: sandbox_images/node
+    image: prreview/sandbox-node:dev
+
+# Explicit subnets: if Docker picked the stack's other networks from its default pools it could hand
+# one of them 172.30.0.0/16 first, and the fixed sandbox subnet would no longer fit (seen on hosts
+# with many projects). Every network of the stack lives in 172.30.0.0/16.
 networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.1.0/24
+  egress-outbound:
+    ipam:
+      config:
+        - subnet: 172.30.2.0/24
   sandbox-egress:
+    # Fixed name: the runner attaches sandboxes to it by name during dependency installation.
     name: prreview-sandbox-egress
     internal: true
     ipam:
       config:
         - subnet: 172.30.0.0/24
+
+volumes:
+  pgdata: {}

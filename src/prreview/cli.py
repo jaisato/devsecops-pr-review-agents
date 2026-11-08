@@ -239,6 +239,22 @@ def _redteam(args: argparse.Namespace) -> int:
     return asyncio.run(redteam_main(args))
 
 
+def _github_sim(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from prreview.devtools.github_sim import create_sim_app
+
+    configure_logging("INFO", json=False)
+    uvicorn.run(create_sim_app(), host=args.host, port=args.port)
+    return 0
+
+
+def _demo(args: argparse.Namespace) -> int:
+    from prreview.devtools.demo import main as demo_main
+
+    return demo_main(args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="prreview", description="DevSecOps multi-agent PR reviewer")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -313,6 +329,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--output", type=Path, default=Path("redteam/reports"))
     p.set_defaults(func=_redteam)
+
+    # Local development only (docker-compose.dev.yml); see docs/local-development.md.
+    p = sub.add_parser("github-sim", help="run the GitHub API + webhook simulator (local development only)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=9000)
+    p.set_defaults(func=_github_sim)
+
+    from prreview.devtools.demo import add_demo_arguments
+
+    p = sub.add_parser("demo", help="drive the GitHub simulator: list or open cases, approve pending reviews")
+    add_demo_arguments(p)
+    p.set_defaults(func=_demo)
     return parser
 
 

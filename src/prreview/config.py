@@ -12,7 +12,8 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-LLMProvider = Literal["google_genai", "google_vertexai", "openai", "anthropic", "fake"]
+# "none" disables the LLM agents: reviews run static analysis and the sandbox only (offline local demo).
+LLMProvider = Literal["google_genai", "google_vertexai", "openai", "anthropic", "fake", "none"]
 
 DEV_ENVIRONMENTS = frozenset({"dev", "test"})
 # Shared secrets that authenticate inbound requests (GitHub webhooks, worker -> sandbox runner jobs).
@@ -22,6 +23,8 @@ KNOWN_WEAK_SECRETS = frozenset(
     {
         "dev-webhook-secret",
         "dev-sandbox-secret",
+        "dev-webhook-secret-change-me",
+        "dev-sandbox-secret-change-me",
         "change-me",
         "change-me-too",
         "changeme",
@@ -181,7 +184,9 @@ class Settings(BaseSettings):
 
 
 def _published(secret: SecretStr) -> bool:
-    return secret.get_secret_value().strip().lower() in KNOWN_WEAK_SECRETS
+    value = secret.get_secret_value().strip().lower()
+    # Any template placeholder ("...change-me...") counts, not only the values listed today.
+    return value in KNOWN_WEAK_SECRETS or "change-me" in value or "changeme" in value
 
 
 def _secret_advice(names: list[str], problem: str) -> str:
