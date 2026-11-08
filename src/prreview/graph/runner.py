@@ -90,6 +90,7 @@ async def run_review(
             snapshot = await graph.aget_state({"configurable": {"thread_id": run_id}})
             await _fail(ctx, run_id, pr, (snapshot.values or {}).get("check_run_id"), exc)
             raise
+        trace.publish(result.get("pr") or pr.model_copy(update={"private": True}))
     pending = interrupt_id(result)
     if pending:
         await ctx.recorder.run_updated(run_id, status="awaiting_approval", interrupt_id=pending)
@@ -124,4 +125,5 @@ async def resume_review(
             snapshot = await graph.aget_state({"configurable": {"thread_id": run_id}})
             await _fail(ctx, run_id, pr, (snapshot.values or {}).get("check_run_id"), exc)
             raise
+        trace.publish(result.get("pr") or pr.model_copy(update={"private": True}))
     return result

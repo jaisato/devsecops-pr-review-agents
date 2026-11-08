@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -90,6 +90,8 @@ class TraceHandle:
     trace_id: str | None = None
     url: str | None = None
     callbacks: list[Any] = field(default_factory=list)
+    # Makes the trace public; call it only after the repository's current visibility is known.
+    publish: Callable[[PullRequestRef], None] = field(default=lambda pr: None)
 
 
 class Tracing:
@@ -117,7 +119,15 @@ class Tracing:
         from langfuse.langchain import CallbackHandler
 
         trace_id = self.client.create_trace_id(seed=run_id)
-        public = self.settings.langfuse_public_traces and not pr.private
+        client = self.client
+        allow_public = self.settings.langfuse_public_traces
+
+        def publish(current: PullRequestRef) -> None:
+            # The webhook's visibility may be stale (a repository made private while the job was queued),
+            # so the trace stays private until the graph has fetched the repository's current metadata.
+            if allow_public and not current.private:
+                client.set_current_trace_as_public()
+
         with (
             self.client.start_as_current_observation(
                 name=f"pr-{phase}",
@@ -128,14 +138,12 @@ class Tracing:
             propagate_attributes(
                 session_id=f"{pr.full_name}#{pr.number}",
                 trace_name="devsecops-pr-review",
-                tags=["pr-review", phase, "public" if public else "private"],
+                tags=["pr-review", phase],
                 metadata={"run_id": run_id, "repo": pr.full_name, "pr": str(pr.number), "head_sha": pr.head_sha},
             ),
         ):
-            if public:
-                self.client.set_current_trace_as_public()
             url = self.client.get_trace_url(trace_id=trace_id)
-            yield TraceHandle(trace_id=trace_id, url=url, callbacks=[CallbackHandler()])
+            yield TraceHandle(trace_id=trace_id, url=url, callbacks=[CallbackHandler()], publish=publish)
         try:
             self.client.flush()
         except Exception as exc:
