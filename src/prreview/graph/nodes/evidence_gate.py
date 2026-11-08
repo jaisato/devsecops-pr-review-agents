@@ -144,7 +144,7 @@ def functional_bug_findings(
                 )
             ],
         )
-        finding.fingerprint = compute_fingerprint(finding)
+        finding.fingerprint = compute_fingerprint(finding, identity=symbol)
         out.append(finding)
     return out
 

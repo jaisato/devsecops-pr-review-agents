@@ -35,13 +35,14 @@ def _anchor(finding: Finding) -> str:
     return snippet
 
 
-def compute_fingerprint(finding: Finding) -> str:
+def compute_fingerprint(finding: Finding, *, identity: str | None = None) -> str:
     """Line-independent when a snippet identifies the finding, so it survives unrelated edits.
 
     A redacted snippet does not identify it: a dismissed secret that moves is reported again, which is
-    the safe direction, while dismissing one secret never hides another.
+    the safe direction, while dismissing one secret never hides another. ``identity`` names what the finding
+    is about when it has neither a snippet nor a real line, such as the function a generated test targets.
     """
-    raw = f"{finding.location.path}|{finding_key(finding)}|{_anchor(finding)}"
+    raw = f"{finding.location.path}|{finding_key(finding)}|{identity or _anchor(finding)}"
     return hashlib.sha256(raw.encode()).hexdigest()[:20]
 
 
