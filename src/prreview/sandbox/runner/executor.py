@@ -176,10 +176,12 @@ class DockerExecutor:
         """Keeps the workspace mounted and copies files in and out of it; runs nothing but ``sleep``."""
         options = {
             **self._hardening(volume),
-            "mem_limit": "128m",
-            "memswap_limit": "128m",
+            # Under gVisor the sandbox kernel (a multi-threaded Go process) runs inside this container's
+            # cgroup, so its threads and memory count against these limits even though `sleep` needs neither.
+            "mem_limit": "256m",
+            "memswap_limit": "256m",
             "nano_cpus": int(0.25e9),
-            "pids_limit": 16,
+            "pids_limit": 128,
             "working_dir": "/work",
             "labels": {LABEL: "1", "prreview.job": job_id},
         }
