@@ -104,6 +104,18 @@ async def upsert_repository(
     await session.execute(stmt)
 
 
+async def ensure_repository(
+    session: AsyncSession, repo_id: int, installation_id: int, full_name: str, private: bool
+) -> None:
+    """Record a repository that has no row yet, leaving an existing one as it is."""
+    stmt = (
+        insert(Repository)
+        .values(id=repo_id, installation_id=installation_id, full_name=full_name, private=private)
+        .on_conflict_do_nothing(index_elements=[Repository.id])
+    )
+    await session.execute(stmt)
+
+
 async def set_repo_paused(session: AsyncSession, repo_id: int, paused: bool) -> None:
     await session.execute(update(Repository).where(Repository.id == repo_id).values(paused=paused))
 

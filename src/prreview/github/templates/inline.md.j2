@@ -12,4 +12,4 @@
 {{ f.suggestion | suggestion }}
 
 {% endif %}
-<sub>{{ f.cwe | join(", ") }}{% if f.owasp %} · {{ f.owasp | owasp }}{% endif %} · evidence: {{ f | evidence }} · source: {{ f.tool }} · confidence {{ "%.2f" | format(f.confidence) }}</sub>
+<sub>{{ f.cwe | join(", ") }}{% if f.owasp %} · {{ f.owasp | owasp }}{% endif %} · evidence: {{ f | evidence }} · source: {{ f.tool }} · confidence {{ "%.2f" | format(f.confidence) }}{% if f.fingerprint %} · fingerprint: {{ f.fingerprint | icode }}{% endif %}</sub>

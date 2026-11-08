@@ -9,10 +9,10 @@
 
 ### Findings
 
-| | Severity | Finding | Location | Evidence |
-|---|---|---|---|---|
+| | Severity | Finding | Location | Evidence | Fingerprint |
+|---|---|---|---|---|---|
 {% for f in findings %}
-| {{ f.severity | icon }} | {{ f.severity.value }}{% if f.needs_verification %} (needs verification){% endif %} | {{ f.title }} | {{ (f.location.path ~ ':' ~ f.location.start_line) | tcode }}{% if f.id not in inline_ids %} ¹{% endif %} | {{ f | evidence }} |
+| {{ f.severity | icon }} | {{ f.severity.value }}{% if f.needs_verification %} (needs verification){% endif %} | {{ f.title }} | {{ (f.location.path ~ ':' ~ f.location.start_line) | tcode }}{% if f.id not in inline_ids %} ¹{% endif %} | {{ f | evidence }} | {{ f.fingerprint | tcode }} |
 {% endfor %}
 {% if findings | rejectattr("id", "in", inline_ids) | list %}
 

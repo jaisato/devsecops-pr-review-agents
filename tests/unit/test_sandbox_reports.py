@@ -153,3 +153,15 @@ app/db.py:2: TypeError</failure></testcase></testsuite>"""
 )
 def test_classify_failure(info, kind):
     assert classify_failure(info, "tests/t.py") == kind
+
+
+@pytest.mark.parametrize("header", ["TypeError: callback is not a function", "TypeError: Widget is not a constructor"])
+def test_a_type_error_raised_by_the_product_is_not_an_import_error(header: str) -> None:
+    info = FailureInfo(exc_type="TypeError", header=header, origin="src/widget.ts")
+    assert classify_failure(info, "tests/widget.test.ts") == "other"
+
+
+@pytest.mark.parametrize("origin", ["tests/widget.test.ts", None])
+def test_a_type_error_in_the_generated_test_is_still_an_import_error(origin: str | None) -> None:
+    info = FailureInfo(exc_type="TypeError", header="TypeError: render is not a function", origin=origin)
+    assert classify_failure(info, "tests/widget.test.ts") == "import"
