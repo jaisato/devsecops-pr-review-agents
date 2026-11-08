@@ -21,6 +21,7 @@ from prreview.repo_config import RepoConfig
 
 log = get_logger(__name__)
 ANNOTATION_BATCH = 50
+MAX_GAPS_LISTED = 5
 
 
 def guard_payload(value: Any, secrets: set[str]) -> Any:
@@ -144,6 +145,7 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
                 user=render(
                     "summary",
                     "user",
+                    nonce=nonce,
                     intent=intent[:600],
                     findings=findings[:30],
                     tests_total=len(tests),
@@ -182,6 +184,11 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             f"Text addressed to AI reviewers was found in {where}. It was treated as data, and the agents' "
             "judgements that would lower risk were disregarded for this review."
         )
+    gaps = [str(g) for g in scratch.get("coverage_gaps", [])]
+    if gaps:
+        listed = "; ".join(gaps[:MAX_GAPS_LISTED])
+        more = f"; and {len(gaps) - MAX_GAPS_LISTED} more" if len(gaps) > MAX_GAPS_LISTED else ""
+        notes.append(f"Partial coverage, not shown to the AI security agent: {listed}{more}.")
     trace_url = ctx.langfuse_trace_url if (not pr.private and settings.langfuse_public_traces) else None
     run_url = f"{settings.public_base_url.rstrip('/')}/runs/{run_id}"
     models = sorted({u["model"] for u in [*state.get("llm_usage", []), *usage]})

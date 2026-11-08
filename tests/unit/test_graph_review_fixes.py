@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 import httpx
 import pytest
@@ -11,7 +12,13 @@ from langchain_core.messages import AIMessage
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError, GoogleRateLimitError
 from pydantic import SecretStr
 
+from prreview.domain.models import (
+    ChangedFile,
+    FileStatus,
+    Language,
+)
 from prreview.graph.nodes._common import DeadlineLLM
+from prreview.graph.nodes.security_review import file_view, plan_groups
 from prreview.llm.client import CostMeter, LangChainLLM, LLMOutputError, LLMUnavailableError, ScriptedLLM
 from prreview.llm.factory import ProviderNotConfiguredError
 from prreview.llm.schemas import ReviewSummary
@@ -115,3 +122,66 @@ async def test_llm_calls_give_up_before_the_node_deadline():
     with pytest.raises(LLMUnavailableError):
         await _summary(DeadlineLLM(Hanging(), loop.time() + 0.05))  # type: ignore[arg-type]
     assert loop.time() - started < 5
+
+
+# --------------------------------------------------------------------------- gr2: long files
+
+CONTEXT_LINES = re.compile(r"^>\s*(\d+) \|", re.MULTILINE)
+
+
+def _state(files: dict[str, tuple[str, list[int]]]) -> dict:
+    return {
+        "changed_files": [
+            ChangedFile(path=p, status=FileStatus.ADDED, language=Language.PYTHON, added_lines=lines)
+            for p, (_, lines) in files.items()
+        ],
+        "head_contents": {p: content for p, (content, _) in files.items()},
+    }
+
+
+def _shown(groups, files: dict[str, tuple[str, list[int]]]) -> set[int]:
+    shown: set[int] = set()
+    for group in groups:
+        for path in group.paths:
+            content, added = files[path]
+            view = file_view(
+                {
+                    "path": path,
+                    "language": "python",
+                    "content": content,
+                    "added_lines": added,
+                    "focus_lines": group.focus.get(path, added),
+                }
+            )
+            shown |= {int(n) for n in CONTEXT_LINES.findall(view)}
+    return shown
+
+
+def test_every_changed_line_of_a_long_added_file_reaches_the_agent():
+    content = "".join(f"value_{i} = {i}\n" for i in range(1, 700)) + "os.system(user_input)\n"
+    files = {"big.py": (content, list(range(1, 701)))}
+    groups, skipped = plan_groups(_state(files), max_groups=8)  # type: ignore[arg-type]
+    assert [g.focus["big.py"][0] for g in groups] == [1, 393] and skipped == []
+    assert _shown(groups, files) == set(range(1, 701))
+    assert "[slice: changed lines 393-700;" in file_view(
+        {"path": "big.py", "language": "python", "content": content, "added_lines": files["big.py"][1]}
+        | {"focus_lines": groups[1].focus["big.py"]}
+    )
+
+
+def test_scattered_changes_in_a_large_file_are_all_reviewed():
+    content = "".join(f"line_{i} = {i}\n" for i in range(1, 2001))
+    changed = list(range(13, 2001, 25))  # 80 scattered changed lines
+    files = {"large.py": (content, changed)}
+    groups, skipped = plan_groups(_state(files), max_groups=8)  # type: ignore[arg-type]
+    assert len(groups) > 1 and skipped == []
+    assert _shown(groups, files) >= set(changed)
+
+
+def test_slices_over_the_group_limit_are_named():
+    content = "".join(f"value_{i} = {i}\n" for i in range(1, 701))
+    small = "x = 1\n"
+    files = {"big.py": (content, list(range(1, 701))), "small.py": (small, [1])}
+    groups, skipped = plan_groups(_state(files), max_groups=1)  # type: ignore[arg-type]
+    assert len(groups) == 1
+    assert skipped == ["big.py, changed lines 393-700", "small.py, all changed lines"]

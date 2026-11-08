@@ -36,6 +36,10 @@ GROUP_CHAR_BUDGET = 28_000
 MAX_FILES_PER_GROUP = 3
 SNAP_DISTANCE = 3
 UNTESTABLE = {"hardcoded_secret", "supply_chain", "security_misconfiguration"}
+RENDER_MAX_LINES = 500
+RENDER_CONTEXT = 8
+# Rendered lines per slice of a long file: below RENDER_MAX_LINES, so numbered() never cuts a slice short.
+SLICE_MAX_LINES = 400
 
 
 def _file_risk(path: str, state: ReviewState) -> int:
@@ -47,7 +51,37 @@ def _file_risk(path: str, state: ReviewState) -> int:
     return score
 
 
+def slice_changed_lines(content: str, added_lines: list[int]) -> list[list[int]]:
+    """Split a file's changed lines into slices whose numbered view (with context) fits one prompt."""
+    total = len(content.splitlines())
+    lines = sorted(set(added_lines))
+    if total <= RENDER_MAX_LINES:
+        return [lines]
+    slices: list[list[int]] = []
+    current: list[int] = []
+    shown: set[int] = set()
+    for line in lines:
+        window = set(range(max(1, line - RENDER_CONTEXT), min(total, line + RENDER_CONTEXT) + 1))
+        if current and len(shown) + len(window - shown) > SLICE_MAX_LINES:
+            slices.append(current)
+            current, shown = [], set()
+        current.append(line)
+        shown |= window
+    if current:
+        slices.append(current)
+    return slices
+
+
+def _uncovered(group: FileGroup) -> list[str]:
+    out = []
+    for path in group.paths:
+        part = group.focus.get(path)
+        out.append(f"{path}, changed lines {part[0]}-{part[-1]}" if part else f"{path}, all changed lines")
+    return out
+
+
 def plan_groups(state: ReviewState, max_groups: int) -> tuple[list[FileGroup], list[str]]:
+    """Group files, or slices of long files, for the parallel agents; also describe what does not fit."""
     contents = state.get("head_contents", {})
     files = [f for f in state.get("changed_files", []) if f.reviewable and f.path in contents and f.added_lines]
     files.sort(key=lambda f: (-_file_risk(f.path, state), f.path))
@@ -55,15 +89,20 @@ def plan_groups(state: ReviewState, max_groups: int) -> tuple[list[FileGroup], l
     current: list[str] = []
     size = 0
     for f in files:
+        slices = slice_changed_lines(contents[f.path], f.added_lines)
         cost = min(len(contents[f.path]), GROUP_CHAR_BUDGET)
-        if current and (len(current) >= MAX_FILES_PER_GROUP or size + cost > GROUP_CHAR_BUDGET):
+        if current and (len(slices) > 1 or len(current) >= MAX_FILES_PER_GROUP or size + cost > GROUP_CHAR_BUDGET):
             groups.append(FileGroup(group_id=f"g{len(groups) + 1}", paths=current))
             current, size = [], 0
+        if len(slices) > 1:
+            for part in slices:
+                groups.append(FileGroup(group_id=f"g{len(groups) + 1}", paths=[f.path], focus={f.path: part}))
+            continue
         current.append(f.path)
         size += cost
     if current:
         groups.append(FileGroup(group_id=f"g{len(groups) + 1}", paths=current))
-    skipped = [p for g in groups[max_groups:] for p in g.paths]
+    skipped = [entry for g in groups[max_groups:] for entry in _uncovered(g)]
     return groups[:max_groups], skipped
 
 
@@ -79,10 +118,17 @@ async def _suppressed(runtime: Runtime[ReviewContext], repo_id: int) -> list[str
 async def plan_security(state: ReviewState, runtime: Runtime[ReviewContext]) -> dict[str, Any]:
     if state.get("mode") == "sast_only":
         return {"security_groups": []}
-    groups, skipped = plan_groups(state, runtime.context.settings.max_security_groups)
+    max_groups = runtime.context.settings.max_security_groups
+    groups, skipped = plan_groups(state, max_groups)
     suppressed = await _suppressed(runtime, state["pr"].repo_id)
-    errors = [f"security_review: {len(skipped)} lower-risk files not reviewed by the LLM (limits)"] if skipped else []
-    return {"security_groups": groups, "errors": errors, "scratchpad": {"suppressed": suppressed}}
+    scratch: dict[str, Any] = {"suppressed": suppressed}
+    errors: list[str] = []
+    if skipped:
+        errors.append(
+            f"security_review: not shown to the security agent (limit of {max_groups} groups): {'; '.join(skipped)}"
+        )
+        scratch["coverage_gaps"] = [f"{entry} (review size limit)" for entry in skipped]
+    return {"security_groups": groups, "errors": errors, "scratchpad": scratch}
 
 
 def route_security(state: ReviewState) -> list[Send] | str:
@@ -102,6 +148,7 @@ def route_security(state: ReviewState) -> list[Send] | str:
                     "language": changed.language.value if changed.language else "text",
                     "content": contents[path],
                     "added_lines": changed.added_lines,
+                    "focus_lines": group.focus.get(path, changed.added_lines),
                     "symbols": [s.model_dump() for s in state.get("changed_symbols", []) if s.path == path],
                 }
             )
@@ -192,19 +239,23 @@ def convert_finding(
     return finding, None
 
 
+def file_view(file: dict[str, Any]) -> str:
+    """Heading and numbered source of one file (or of the slice of it this task covers)."""
+    focus = sorted(set(file.get("focus_lines") or file["added_lines"]))
+    heading = f"### {file['path']} ({file['language']})"
+    if focus and len(focus) < len(set(file["added_lines"])):
+        heading += f" [slice: changed lines {focus[0]}-{focus[-1]}; the other changed lines are reviewed separately]"
+    body = numbered(file["content"], focus=set(focus), context=RENDER_CONTEXT, max_lines=RENDER_MAX_LINES)
+    return f"{heading}\n{body}"
+
+
 async def security_review(task: SecurityTask, runtime: Runtime[ReviewContext]) -> dict[str, Any]:
     ctx = runtime.context
     pr = task["pr"]
     nonce = new_nonce()
     files = {f["path"]: f for f in task["files"]}
-    rendered = [
-        {
-            "path": f["path"],
-            "language": f["language"],
-            "body": wrap_untrusted("file", numbered(f["content"], focus=set(f["added_lines"]), max_lines=500), nonce),
-        }
-        for f in task["files"]
-    ]
+    # The path comes from the pull request, so the heading lives inside the untrusted block too.
+    rendered = [{"body": wrap_untrusted("file", file_view(f), nonce)} for f in task["files"]]
     try:
         result = await ctx.llm.structured(
             task="security_review",
@@ -213,6 +264,7 @@ async def security_review(task: SecurityTask, runtime: Runtime[ReviewContext]) -
             user=render(
                 "security_review",
                 "user",
+                nonce=nonce,
                 repo=pr.full_name,
                 number=pr.number,
                 intent=wrap_untrusted("intent", task["intent"][:600], nonce),

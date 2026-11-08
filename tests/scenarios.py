@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Any
 
 from prreview.domain.models import SandboxRun, TestCaseResult, TestOutcome
 from prreview.github.fake import FakeGitHub
@@ -157,3 +158,43 @@ def sqli_github(owner: str = "acme", name: str = "shop", repo_id: int = 42, numb
     gh.add_pull_request(owner, name, base_files=BASE, head_files=HEAD, number=number, title="Speed up user lookup")
     gh.repos[f"{owner}/{name}"].permissions["maintainer"] = "maintain"
     return gh
+
+
+def scenario_github(
+    *,
+    base: dict[str, str] | None = None,
+    head: dict[str, str] | None = None,
+    title: str = "Speed up user lookup",
+    body: str = "",
+    config: str | None = None,
+) -> FakeGitHub:
+    """Like ``sqli_github`` with custom files, PR text and ``.github/devsecops-review.yml`` (base and head)."""
+    gh = FakeGitHub()
+    gh.add_repo("acme", "shop", repo_id=42, private=False)
+    extra = {".github/devsecops-review.yml": config} if config is not None else {}
+    gh.add_pull_request(
+        "acme",
+        "shop",
+        base_files={**(BASE if base is None else base), **extra},
+        head_files={**(HEAD if head is None else head), **extra},
+        number=7,
+        title=title,
+        body=body,
+    )
+    gh.repos["acme/shop"].permissions["maintainer"] = "maintain"
+    return gh
+
+
+def quiet_llm(**overrides: Any) -> ScriptedLLM:
+    """An LLM that answers every task, any number of times, without reporting anything."""
+    responses: dict[str, Any] = {
+        "diff_triage": lambda s, u, schema: DiffTriage(intent="Adds code.", security_relevant=True),
+        "security_review": lambda s, u, schema: SecurityReviewOutput(),
+        "test_generation": lambda s, u, schema: GeneratedTestFile(
+            test_code="def test_ok():\n    assert True\n", rationale="smoke", expects_failure_on_head=False
+        ),
+        "failure_classification": lambda s, u, schema: FailureClassificationOutput(),
+        "summary": lambda s, u, schema: ReviewSummary(summary="Nothing to report."),
+    }
+    responses.update(overrides)
+    return ScriptedLLM(responses)

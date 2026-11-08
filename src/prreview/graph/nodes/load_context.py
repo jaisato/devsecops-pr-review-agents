@@ -89,9 +89,15 @@ async def load_context(state: ReviewState, runtime: Runtime[ReviewContext]) -> d
             ),
         }
 
+    too_large: set[str] = set()
+
     async def fetch(path: str, ref: str, key: str | None = None) -> tuple[str, str | None]:
         text = await ctx.github.get_file_text(pr.owner, pr.repo, path, ref)
-        return key or path, text if text is None or len(text) <= MAX_FILE_CHARS else None
+        if text is not None and len(text) > MAX_FILE_CHARS:
+            if ref == pr.head_sha:
+                too_large.add(key or path)
+            text = None
+        return key or path, text
 
     head_pairs = await gather_limited([lambda p=f.path: fetch(p, pr.head_sha) for f in reviewable])
     base_pairs = await gather_limited(
@@ -103,6 +109,17 @@ async def load_context(state: ReviewState, runtime: Runtime[ReviewContext]) -> d
     )
     head_contents = {p: t for p, t in head_pairs if t is not None}
     base_contents = {p: t for p, t in base_pairs if t is not None}
+    errors = [f"config: {config_error}"] if config_error else []
+    scratchpad: dict[str, Any] = {"config_error": config_error} if config_error else {}
+    # Without the content only the sandbox's static analysis tools see these files: say so in the review.
+    gaps = [
+        f"{f.path}, whole file ({f'over {MAX_FILE_CHARS} characters' if f.path in too_large else 'content unavailable'})"
+        for f in reviewable
+        if f.added_lines and f.path not in head_contents
+    ]
+    if gaps:
+        errors.append(f"load_context: not analysed beyond the static analysis tools: {'; '.join(gaps)}")
+        scratchpad["coverage_gaps"] = gaps
 
     dependency_files: dict[str, dict[str, str | None]] = {}
     for f in changed:
@@ -153,6 +170,6 @@ async def load_context(state: ReviewState, runtime: Runtime[ReviewContext]) -> d
         "manifests": manifests,
         "dependency_files": dependency_files,
         "test_iteration": 0,
-        "scratchpad": {"config_error": config_error} if config_error else {},
-        "errors": [f"config: {config_error}"] if config_error else [],
+        "scratchpad": scratchpad,
+        "errors": errors,
     }

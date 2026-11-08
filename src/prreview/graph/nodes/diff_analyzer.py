@@ -83,6 +83,7 @@ async def diff_analyzer(state: ReviewState, runtime: Runtime[ReviewContext]) -> 
             user=render(
                 "diff_triage",
                 "user",
+                nonce=nonce,
                 repo=pr.full_name,
                 number=pr.number,
                 pr_text=wrap_untrusted("pull_request", f"Title: {pr.title}\n\n{pr.body[:4000]}", nonce),

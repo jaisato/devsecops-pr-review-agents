@@ -1,5 +1,5 @@
 {% for item in items %}
-## Test {{ item.test_id }} (purpose: {{ item.purpose }}, target {{ item.target }})
+## Test {{ item.test_id }} (purpose: {{ item.purpose }})
 Expected to fail on head: {{ item.expects_failure }}
 Test code (generated):
 {{ item.test_code }}
