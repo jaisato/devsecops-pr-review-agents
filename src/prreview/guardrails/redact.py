@@ -31,18 +31,30 @@ _PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("stripe_key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}")),
     ("jwt", re.compile(_RUN + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
 ]
-_BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9\-._~+/]{20,}=*")
+_BEARER = re.compile(r"(?i)\b((?:bearer|basic)\s+)[A-Za-z0-9\-._~+/]{20,}=*")
 # scheme://user:password@host - the password may itself contain "@", so it runs to the last "@" before "/".
 _URL_CREDENTIALS = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}://[^\s/:@]*:)([^\s/]+)(@)")
 _PEM_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
 _PEM_END = re.compile(r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
 
-# The closing quote is optional at the end of a line: text cut to fit a prompt has lost it, and redaction runs after.
-_QUOTED_VALUE = (
-    r"(?:\"(?P<dq>[^\"\n]{6,})(?:\"|(?=\n|\Z))"
-    r"|'(?P<sq>[^'\n]{6,})(?:'|(?=\n|\Z))"
-    r"|`(?P<bq>[^`\n]{6,})(?:`|(?=\n|\Z)))"
-)
+_END_OF_LINE = r"(?=\n|\Z)"
+_ESCAPE = r"\\(?:.|" + _END_OF_LINE + ")"
+
+
+def _quoted(group: str, quote: str) -> str:
+    """A value of six or more characters, escapes included.
+
+    The closing quote is optional at the end of a line: text cut to fit a prompt has lost it, and redaction
+    runs after. Plain characters and escapes cannot match the same text, so the loop does not backtrack.
+    """
+    plain = rf"[^{quote}\\\n]"
+    return (
+        rf"{quote}(?=(?:{plain}|{_ESCAPE}){{6}})(?P<{group}>{plain}*(?:{_ESCAPE}{plain}*)*)(?:{quote}|{_END_OF_LINE})"
+    )
+
+
+# Python's b"" and r"" hold literals; f"" is left out because it holds expressions.
+_QUOTED_VALUE = rf"(?:[rRbBuU]{{1,2}})?(?:{_quoted('dq', chr(34))}|{_quoted('sq', chr(39))}|{_quoted('bq', chr(96))})"
 # name = "value" / name: 'value' / {"name": "value"} / headers['name'] = `value` / name := "value" / name => "value"
 _QUOTED_ASSIGNMENT = re.compile(
     r"(?<![\w.-])(?P<name>[\w.-]{1,100})(?P<sep>['\"]?\]?\s*(?:=>|:=|[:=])\s*)" + _QUOTED_VALUE
@@ -61,6 +73,9 @@ _LINE_ASSIGNMENT = re.compile(
 )
 # Unquoted name=value anywhere (keyword arguments, query strings); only used to collect literals.
 _INLINE_ASSIGNMENT = re.compile(r"(?<![\w.-])(?P<name>[\w.-]{1,100})\s*(?:=>|:=|[:=])\s*(?P<value>[^\s'\"`,;)\]}]{6,})")
+
+# ?api_key=value&... in a URL: the value is unquoted and nowhere near the start of a line.
+_QUERY_PARAMETER = re.compile(r"(?P<lead>[?&])(?P<name>[\w.-]{1,100})=(?P<value>[^&\s'\"`#]{6,})")
 
 _CODE_VALUE = re.compile(
     r"[()\[\]{}<>]"  # calls, subscripts, literals
@@ -124,6 +139,13 @@ def _redact_line(match: re.Match[str]) -> str:
     return f"{match.group('lead')}{match.group('name')}{match.group('sep')}[REDACTED]"
 
 
+def _redact_query(match: re.Match[str]) -> str:
+    value = match.group("value")
+    if not SECRET_NAME.search(match.group("name")) or value.startswith("[REDACTED") or _looks_like_code(value):
+        return match.group(0)
+    return f"{match.group('lead')}{match.group('name')}=[REDACTED]"
+
+
 _REDACTIONS: list[Callable[[str], str]] = [
     _redact_private_keys,
     *[
@@ -135,6 +157,7 @@ _REDACTIONS: list[Callable[[str], str]] = [
     lambda text: _QUOTED_ASSIGNMENT.sub(_redact_quoted, text),
     lambda text: _ANNOTATED_ASSIGNMENT.sub(_redact_quoted, text),
     lambda text: _LINE_ASSIGNMENT.sub(_redact_line, text),
+    lambda text: _QUERY_PARAMETER.sub(_redact_query, text),
 ]
 
 

@@ -329,6 +329,51 @@ def test_diff_and_numbering_prefixes_do_not_invent_secrets(line: str) -> None:
     assert redact_text(line) == line
 
 
+@pytest.mark.parametrize("quote", ['"', "'", "`"])
+@pytest.mark.parametrize("value", ["a8\\{q}f3k2j9d0s7q1w4e5r6", "a8f3k2j9\\{q}d0s7q1w4e5r6", "a8f3k2j9d0\\\\"])
+def test_escapes_belong_to_the_quoted_value(quote: str, value: str) -> None:
+    secret = value.format(q=quote)
+    text = f"PASSWORD = {quote}{secret}{quote}\nnext_line = 1\n"
+    assert redact_text(text) == f"PASSWORD = {quote}[REDACTED]{quote}\nnext_line = 1\n"
+    assert secret_literals({"a.py": text}) == {secret}
+
+
+def test_an_escaped_backslash_does_not_hide_the_closing_quote() -> None:
+    text = 'PASSWORD = "a8f3k2j9\\\\" + other_value("kept")'
+    assert redact_text(text) == 'PASSWORD = "[REDACTED]" + other_value("kept")'
+
+
+def test_a_backslash_at_the_end_of_a_cut_value_is_redacted() -> None:
+    assert redact_text('PASSWORD = "a8f3k2j9\\') == 'PASSWORD = "[REDACTED]"'
+    assert redact_text('PASSWORD = "a8f3k2j9\\\nnext_line = 1') == 'PASSWORD = "[REDACTED]"\nnext_line = 1'
+
+
+@pytest.mark.parametrize("prefix", ["b", "r", "u", "rb", "BR"])
+def test_python_string_prefixes_do_not_hide_a_value(prefix: str) -> None:
+    value = "a8f3k2j9d0s7q1w4e5r6"
+    text = f'connect(password={prefix}"{value}")'
+    assert value not in redact_text(text)
+    assert secret_literals({"a.py": f'password = {prefix}"{value}"'}) == {value}
+
+
+@pytest.mark.parametrize("param", ["api_key", "token", "access-token", "client_secret", "PASSWORD"])
+def test_secrets_in_query_strings_are_redacted(param: str) -> None:
+    text = f'requests.get("https://x.test/y?a=1&{param}=a8f3k2j9d0s7q1w4e5r6&b=2")'
+    assert redact_text(text) == f'requests.get("https://x.test/y?a=1&{param}=[REDACTED]&b=2")'
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["https://x.test/y?page=123456&sort=created_at", 'url = f"/y?token={token_value}"', "/y?token=short"],
+)
+def test_ordinary_query_strings_stay_readable(text: str) -> None:
+    assert redact_text(text) == text
+
+
+def test_basic_authorization_headers_are_redacted() -> None:
+    assert redact_text("Authorization: Basic dXNlcjpodW50ZXIyaHVudGVyMg==") == "Authorization: Basic [REDACTED:token]"
+
+
 def test_secret_literals_stay_bounded_in_total_size() -> None:
     big = {f"big{i}.py": f'token = "Ab1+_{i}{"xY9" * 40_000}"' for i in range(3)}
     found = secret_literals({**big, "small.py": 'token = "Ab1+_small-value"'})
@@ -346,6 +391,10 @@ def test_secret_literals_stay_bounded_in_total_size() -> None:
         ('password = "' + "a" * 50 + "\n") * 4_000,
         ('a = "' + "b" * 50 + '" ') * 4_000,
         "token: a " * 30_000,
+        'password = "' + "\\" * 200_000,
+        'password = "' + "\\a" * 100_000,
+        "?token=" * 30_000,
+        "?" + "a" * 200_000,
     ],
 )
 def test_redaction_stays_linear_without_a_value_limit(text: str) -> None:
