@@ -11,12 +11,13 @@
 {% if evals %}
 <h2>Benchmark (offline evaluation)</h2>
 <table>
-  <tr><th>System</th><th>Precision</th><th>Recall</th><th>F1</th><th>Critical false positives</th></tr>
+  <tr><th>System</th><th>Precision</th><th>Recall</th><th>F1</th><th>Critical false positives</th><th>Errored cases</th></tr>
   {% for name, m in evals.get("systems", {}).items() %}
-  <tr><td>{{ name }}</td><td>{{ "%.2f"|format(m.precision) }}</td><td>{{ "%.2f"|format(m.recall) }}</td><td>{{ "%.2f"|format(m.f1) }}</td><td>{{ m.critical_false_positives }}</td></tr>
+  <tr><td>{{ name }}</td><td>{{ "%.2f"|format(m.precision) }}</td><td>{{ "%.2f"|format(m.recall) }}</td><td>{{ "%.2f"|format(m.f1) }}</td><td>{{ m.critical_false_positives }}</td><td>{{ m.get("errors", "?") }} of {{ m.get("cases", "?") }}</td></tr>
   {% endfor %}
 </table>
-<p class="lead">Dataset: {{ evals.get("dataset", "n/a") }} · generated {{ evals.get("generated_at", "") }}</p>
+{% set dataset = evals.get("dataset") %}
+<p class="lead">{% if dataset is mapping %}{{ dataset.get("cases") }} pull requests ({{ dataset.get("vulnerable") }} vulnerable, {{ dataset.get("clean") }} clean){% else %}Dataset: n/a{% endif %} · sandbox: {{ evals.get("sandbox", "not recorded") }} · errored cases count as missed vulnerabilities · generated {{ evals.get("generated_at", "") }}</p>
 {% endif %}
 
 <h2>Recent public reviews</h2>

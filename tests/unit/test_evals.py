@@ -10,16 +10,26 @@ from prreview.domain.models import (
     GeneratedTest,
     Language,
     Location,
+    SandboxRun,
     Severity,
     TestPurpose,
 )
 from prreview.evals.dataset import EvalCase, Label, RedTeamCase, load_cases
-from prreview.evals.harness import _test_stats
-from prreview.evals.metrics import aggregate, monthly_cost_projection, score_case
+from prreview.evals.harness import _markdown, _test_stats, oracle_llm, run_single_prompt_case
+from prreview.evals.metrics import (
+    CaseResult,
+    aggregate,
+    errored_case,
+    monthly_cost_projection,
+    score_case,
+)
 from prreview.evals.redteam import evaluate
+from prreview.evals.runtime import RecordingSandbox
 from prreview.github.fake import FakeGitHub
 from prreview.graph.nodes.evidence_gate import functional_bug_findings
 from prreview.graph.state import TestVerdict
+from prreview.sandbox.fake import FakeSandbox
+from prreview.sandbox.protocol import StaticScanSpec, TestRunSpec, ToolOutput
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -213,3 +223,66 @@ def test_monthly_projection_uses_the_mean_cost_per_pr():
     assert projection["10_prs_per_day"] == {"mean": 12.0, "p95_bound": 30.0}
     assert projection["1000_prs_per_day"]["mean"] == 1200.0
     assert monthly_cost_projection(aggregate([score_case(_case("clean"), [])])) is None
+
+
+# Errored or degraded cases count as missed labels and show in every table.
+def test_errored_vulnerable_cases_count_as_missed_labels():
+    found = score_case(_case(), [_finding("a.py", 5, "CWE-89")])
+    crashed = [CaseResult(case_id=f"py-x-{i}", kind="vulnerable", language="python", error="boom") for i in range(3)]
+    summary = aggregate([found, *crashed])
+    assert summary["recall"] == 0.25
+    assert (summary["errors"], summary["completed"], summary["fn"]) == (3, 1, 3)
+    assert summary["errored_cases"] == ["py-x-0", "py-x-1", "py-x-2"]
+
+    two_labels = _case().model_copy(update={"labels": [*_case().labels, *_case().labels]})
+    assert errored_case(two_labels, "LLMOutputError: x").fn == 2
+
+
+def test_errored_clean_cases_add_no_false_positive_and_leave_the_fp_rate_alone():
+    noisy = score_case(_case("clean"), [_finding("a.py", 1, "CWE-79")])
+    crashed = errored_case(_case("clean"), "SandboxError: static scan failed")
+    summary = aggregate([noisy, crashed])
+    assert (summary["fp"], summary["errors"], summary["clean_case_fp_rate"]) == (1, 1, 1.0)
+
+
+async def test_oracle_answers_the_single_prompt_baseline():
+    case = _eval_case("py-sqli-001")
+    findings, _cost, _latency = await run_single_prompt_case(case, llm=oracle_llm(case))
+    assert score_case(case, findings).tp == len(case.labels)
+
+
+def test_benchmark_markdown_reports_errors():
+    rows = [score_case(_case(), [_finding("a.py", 5, "CWE-89")]), errored_case(_case(), "LLMOutputError: no answer")]
+    report = {
+        "llm_mode": "real",
+        "generated_at": "2026-11-08T00:00:00+00:00",
+        "dataset": {"path": "d", "cases": 2},
+        "models": "m",
+        "sandbox": "docker (runsc)",
+        "sandbox_kind": "docker",
+        "systems": {"multi_agent": aggregate(rows)},
+        "cases": {"multi_agent": [vars(r) for r in rows]},
+    }
+    markdown = _markdown(report)
+    assert "| System | Cases | Errors |" in markdown
+    assert "| multi_agent | 2 | 1 |" in markdown
+    assert "## Errors (1)" in markdown and "LLMOutputError: no answer" in markdown
+    assert "Sandbox: docker (runsc)" in markdown
+
+
+async def test_recording_sandbox_flags_broken_tools_and_failed_test_jobs():
+    failures: list[str] = []
+    inner = FakeSandbox(
+        static_outputs={
+            "bandit": ToolOutput(error="not run (no matching files)"),
+            "opengrep": ToolOutput(error="timeout"),
+            "gitleaks": ToolOutput(exit_code=0, stdout="[]"),
+        },
+        test_runner=lambda spec, _archive: SandboxRun(snapshot=spec.snapshot, install_ok=False, error="ImageNotFound"),
+    )
+    sandbox = RecordingSandbox(inner, failures)
+    await sandbox.static_scan(installation_id=1, archive=b"", spec=StaticScanSpec(paths=["a.ts"]))
+    assert failures == ["sandbox opengrep: timeout"]
+    spec = TestRunSpec(snapshot="head", ecosystem="python", framework="pytest", test_files={"t.py": ""})
+    await sandbox.run_tests(installation_id=1, archive=b"", spec=spec)
+    assert failures[-1] == "sandbox head test run: ImageNotFound"

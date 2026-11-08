@@ -1,0 +1,196 @@
+"""Benchmark and red-team runs end to end: sandbox defaults, error accounting, reports, CI wiring."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import SecretStr
+
+from prreview.api.dashboard import templates
+from prreview.cli import build_parser
+from prreview.config import Settings
+from prreview.evals import harness, redteam
+from prreview.evals.runtime import llm_credentials_problem
+from prreview.llm.client import ScriptedLLM
+from prreview.sandbox.client import SandboxError
+from prreview.sandbox.fake import FakeSandbox
+from prreview.sandbox.protocol import StaticScanSpec, ToolOutput
+
+ROOT = Path(__file__).resolve().parents[2]
+SETTINGS = Settings(
+    _env_file=None,  # type: ignore[call-arg]
+    environment="test",
+    public_base_url="https://review.example.com",
+    llm_provider="fake",
+)
+EMPTY_KEY = Settings(_env_file=None, llm_provider="google_genai", google_api_key=SecretStr(""))  # type: ignore[call-arg]
+
+
+class BrokenSandbox(FakeSandbox):
+    """What the runner does when an image is missing: the job fails and the graph skips SAST."""
+
+    async def static_scan(self, *, installation_id: int, archive: bytes, spec: StaticScanSpec) -> dict[str, ToolOutput]:
+        raise SandboxError("static scan failed: error ImageNotFound")
+
+
+def _dataset(tmp_path: Path, *case_ids: str) -> Path:
+    target = tmp_path / "dataset"
+    target.mkdir()
+    for case_id in case_ids:
+        source = next((ROOT / "evals/datasets/handcrafted").rglob(f"{case_id}.json"))
+        shutil.copy(source, target / source.name)
+    return target
+
+
+@pytest.fixture
+def offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No .env, no Docker, no provider: settings are fixed and the LLM is the oracle."""
+    monkeypatch.setattr(harness, "get_settings", lambda: SETTINGS)
+    monkeypatch.setattr(redteam, "get_settings", lambda: SETTINGS)
+    monkeypatch.setattr(harness, "llm_credentials_problem", lambda _settings: None)
+    monkeypatch.setattr(harness, "make_llm", lambda _mode, case, _settings: harness.oracle_llm(case))
+
+
+# The fake sandbox runs no SAST tool and no test: never the default for real numbers, never on the dashboard.
+def test_eval_sandbox_defaults_to_docker_and_rejects_fake_for_real_results():
+    assert build_parser().parse_args(["eval"]).sandbox is None
+    assert harness.resolve_sandbox("real", None) == "docker"
+    assert harness.resolve_sandbox("none", None) == "docker"
+    assert harness.resolve_sandbox("oracle", None) == "fake"
+    assert harness.resolve_sandbox("oracle", "docker") == "docker"
+    for mode in ("real", "none"):
+        with pytest.raises(ValueError, match="--sandbox fake"):
+            harness.resolve_sandbox(mode, "fake")
+
+
+async def test_eval_refuses_fake_sandbox_for_real_llm_and_writes_nothing(tmp_path, offline):
+    out = tmp_path / "reports"
+    args = build_parser().parse_args(["eval", "--llm", "real", "--sandbox", "fake", "--output", str(out)])
+    assert await harness.main(args) == 2
+    assert not out.exists()
+
+
+async def test_dashboard_report_is_written_only_by_complete_real_docker_runs(tmp_path, offline, monkeypatch):
+    monkeypatch.setattr(harness, "make_sandbox", lambda _kind: FakeSandbox())
+    dataset, out = _dataset(tmp_path, "py-sqli-001", "py-clean-001"), tmp_path / "reports"
+    argv = ["eval", "--llm", "real", "--dataset", str(dataset), "--output", str(out)]
+
+    assert await harness.main(build_parser().parse_args([*argv, "--systems", "sast_only,multi_agent"])) == 0
+    dashboard = json.loads((out / "latest.json").read_text())
+    assert dashboard["sandbox_kind"] == "docker" and dashboard["sandbox"].startswith("docker")
+    assert dashboard["errors"] == 0 and dashboard["systems"]["multi_agent"]["errors"] == 0
+    assert "cases" not in dashboard
+
+    (out / "latest.json").unlink()
+    assert await harness.main(build_parser().parse_args([*argv, "--limit", "1"])) == 0
+    assert not (out / "latest.json").exists(), "partial runs never feed the dashboard"
+
+    monkeypatch.setattr(harness, "make_sandbox", lambda _kind: BrokenSandbox())
+    assert await harness.main(build_parser().parse_args(argv)) == 1
+    assert not (out / "latest.json").exists(), "runs with errored cases never feed the dashboard"
+
+
+def test_dashboard_benchmark_shows_the_sandbox_and_errors():
+    stats = {
+        "runs": 0,
+        "days": 30,
+        "repositories": 0,
+        "findings_by_severity": {},
+        "latency_p50_s": None,
+        "latency_p95_s": None,
+        "cost_p50_usd": None,
+        "cost_p95_usd": None,
+        "awaiting_approval": 0,
+    }
+    evals = {
+        "generated_at": "2026-11-08T00:00:00+00:00",
+        "sandbox": "docker (runsc)",
+        "dataset": {"path": "evals/datasets/handcrafted", "cases": 48, "vulnerable": 28, "clean": 20},
+        "systems": {
+            "multi_agent": {
+                "cases": 48,
+                "errors": 2,
+                "precision": 0.5,
+                "recall": 0.4,
+                "f1": 0.44,
+                "critical_false_positives": 0,
+            }
+        },
+    }
+    html = templates.env.get_template("index.html").render(
+        stats=stats, runs=[], evals=evals, install_url="https://example.com/i", allowlist_url="https://example.com/a"
+    )
+    assert "docker (runsc)" in html
+    assert "<th>Errored cases</th>" in html and "<td>2 of 48</td>" in html
+    assert "48 pull requests (28 vulnerable, 20 clean)" in html
+    assert "{&#39;path&#39;" not in html and "{'path'" not in html
+
+
+# What the graph only tolerates (skipped SAST, LLM errors) makes a case an error and fails the run.
+async def test_eval_scores_skipped_sast_as_errors_and_exits_nonzero(tmp_path, offline, monkeypatch, capsys):
+    monkeypatch.setattr(harness, "make_sandbox", lambda _kind: BrokenSandbox())
+    dataset, out = _dataset(tmp_path, "py-sqli-001", "py-clean-001"), tmp_path / "reports"
+    args = build_parser().parse_args(
+        ["eval", "--llm", "none", "--systems", "sast_only", "--dataset", str(dataset), "--output", str(out)]
+    )
+    assert await harness.main(args) == 1
+    report = json.loads((out / "latest-none.json").read_text())
+    sast = report["systems"]["sast_only"]
+    assert (sast["errors"], sast["completed"], sast["recall"], sast["fn"]) == (2, 0, 0.0, 1)
+    assert all("ImageNotFound" in row["error"] for row in report["cases"]["sast_only"])
+    assert "## Errors (2)" in (out / "latest-none.md").read_text()
+    assert "2 case(s) errored" in capsys.readouterr().err
+
+
+async def test_eval_reports_llm_failures_the_graph_only_tolerates(tmp_path, offline, monkeypatch):
+    monkeypatch.setattr(harness, "make_sandbox", lambda _kind: FakeSandbox())
+    monkeypatch.setattr(harness, "make_llm", lambda _mode, _case, _settings: ScriptedLLM())
+    dataset, out = _dataset(tmp_path, "py-sqli-001"), tmp_path / "reports"
+    argv = ["eval", "--llm", "real", "--systems", "single_prompt,multi_agent", "--dataset", str(dataset)]
+    assert await harness.main(build_parser().parse_args([*argv, "--output", str(out)])) == 1
+    report = json.loads((out / "latest-real.json").read_text())
+    single, multi = report["cases"]["single_prompt"][0], report["cases"]["multi_agent"][0]
+    assert (
+        single["error"] == "llm single_prompt_baseline: LLMOutputError: no scripted response for single_prompt_baseline"
+    )
+    # The graph degrades to a SAST-only review when the model fails; the benchmark must not score that.
+    assert "llm security_review: LLMOutputError" in multi["error"]
+    assert report["systems"]["multi_agent"]["recall"] == 0.0 and report["systems"]["multi_agent"]["fn"] == 1
+    assert not (out / "latest.json").exists()
+
+
+async def test_eval_single_prompt_and_multi_agent_complete_with_the_oracle(tmp_path, offline):
+    dataset, out = _dataset(tmp_path, "ts-prompt-001", "js-clean-001"), tmp_path / "reports"
+    args = build_parser().parse_args(["eval", "--llm", "oracle", "--dataset", str(dataset), "--output", str(out)])
+    assert await harness.main(args) == 0
+    report = json.loads((out / "latest-oracle.json").read_text())
+    assert report["sandbox_kind"] == "fake"
+    for name in ("single_prompt", "multi_agent"):
+        assert (report["systems"][name]["errors"], report["systems"][name]["recall"]) == (0, 1.0)
+    # The reviewer-injection heuristic fires on the AI SDK `system:` key; it is not a prompt-injection detection.
+    assert report["systems"]["sast_only"]["tp"] == 0
+    assert not (out / "latest.json").exists()
+
+
+# An empty CI secret must not start a real-LLM run that can only produce errored cases.
+def test_real_llm_runs_need_a_non_empty_provider_credential():
+    def configured(**values: Any) -> Settings:
+        return Settings(_env_file=None, llm_provider="google_genai", **values)  # type: ignore[call-arg]
+
+    assert (
+        llm_credentials_problem(configured(google_api_key=SecretStr(""))) == "PRREVIEW_GOOGLE_API_KEY is unset or empty"
+    )
+    assert llm_credentials_problem(configured(google_api_key=SecretStr("  "))) is not None
+    assert llm_credentials_problem(configured(google_api_key=SecretStr("k"))) is None
+    assert llm_credentials_problem(SETTINGS) is not None
+
+
+async def test_eval_refuses_real_llm_without_credentials(tmp_path, monkeypatch):
+    monkeypatch.setattr(harness, "get_settings", lambda: EMPTY_KEY)
+    out = tmp_path / "reports"
+    assert await harness.main(build_parser().parse_args(["eval", "--output", str(out)])) == 2
+    assert not out.exists()

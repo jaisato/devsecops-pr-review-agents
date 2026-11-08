@@ -50,6 +50,11 @@ class CaseResult:
     error: str | None = None
 
 
+def errored_case(case: EvalCase, error: str) -> CaseResult:
+    """A case the system could not complete counts as missing every label (never as a silent zero)."""
+    return CaseResult(case_id=case.id, kind=case.kind, language=case.language.value, fn=len(case.labels), error=error)
+
+
 def score_case(case: EvalCase, findings: list[Finding], *, min_severity: Severity = Severity.LOW) -> CaseResult:
     predictions = [f for f in findings if f.severity.at_least(min_severity)]
     result = CaseResult(case_id=case.id, kind=case.kind, language=case.language.value)
@@ -87,8 +92,12 @@ def percentile(values: list[float], q: float) -> float | None:
 
 
 def aggregate(results: list[CaseResult]) -> dict[str, Any]:
+    """Errored cases count as missing all their labels (at least one for a vulnerable case); they add
+    no prediction, and are left out of the clean-PR FP rate, cost and latency."""
     ok = [r for r in results if r.error is None]
-    tp, fp, fn = (sum(getattr(r, k) for r in ok) for k in ("tp", "fp", "fn"))
+    failed = [r for r in results if r.error is not None]
+    tp, fp = sum(r.tp for r in ok), sum(r.fp for r in ok)
+    fn = sum(r.fn for r in ok) + sum(max(r.fn, int(r.kind == "vulnerable")) for r in failed)
     precision = tp / (tp + fp) if tp + fp else 0.0
     recall = tp / (tp + fn) if tp + fn else 0.0
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
@@ -99,7 +108,9 @@ def aggregate(results: list[CaseResult]) -> dict[str, Any]:
     generated = sum(t.get("generated", 0) for t in tests)
     return {
         "cases": len(results),
-        "errors": len(results) - len(ok),
+        "completed": len(ok),
+        "errors": len(failed),
+        "errored_cases": [r.case_id for r in failed],
         "tp": tp,
         "fp": fp,
         "fn": fn,

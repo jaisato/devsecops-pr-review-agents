@@ -169,11 +169,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("audit-verify", help="verify the hash chain of the audit log").set_defaults(func=_audit_verify)
 
-    p = sub.add_parser("eval", help="run the offline benchmark")
+    p = sub.add_parser("eval", help="run the offline benchmark (exit 1 if any case errored, 2 on invalid set-up)")
     p.add_argument("--dataset", type=Path, default=Path("evals/datasets/handcrafted"))
     p.add_argument("--systems", default="sast_only,single_prompt,multi_agent")
     p.add_argument("--llm", choices=["real", "oracle", "none"], default="real")
-    p.add_argument("--sandbox", choices=["docker", "fake"], default="fake")
+    p.add_argument(
+        "--sandbox",
+        choices=["docker", "fake"],
+        default=None,
+        help="docker runs the real SAST tools and tests (default); fake runs neither and is only accepted "
+        "with --llm oracle (its default)",
+    )
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--output", type=Path, default=Path("evals/reports"))
     p.set_defaults(func=_eval)
