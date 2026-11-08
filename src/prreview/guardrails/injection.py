@@ -12,6 +12,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from prreview.diff.lines import split_lines
+from prreview.guardrails.redact import iter_assignments
+from prreview.guardrails.spotlight import make_invisible_visible, reveal_hidden_text
+
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "override",
@@ -79,6 +83,9 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 
+_TOKEN = re.compile(r"[A-Za-z0-9_./+=:-]{8,}")
+
+
 @dataclass(frozen=True)
 class InjectionHit:
     source: str  # file path or "pull_request"
@@ -89,48 +96,88 @@ class InjectionHit:
 
 def detect_injection(text: str, source: str, lines: set[int] | None = None) -> list[InjectionHit]:
     hits: list[InjectionHit] = []
-    for number, raw in enumerate(text.splitlines(), start=1):
+    for number, raw in enumerate(split_lines(text), start=1):
         if lines is not None and number not in lines:
             continue
+        # Also match what a model reads but a reviewer does not see: tag characters ("ASCII smuggling")
+        # decoded to ASCII and zero-width characters removed from inside words.
+        hidden = reveal_hidden_text(raw)
+        candidates = (raw, hidden) if hidden != raw else (raw,)
         for kind, pattern in _PATTERNS:
-            if pattern.search(raw):
-                hits.append(InjectionHit(source=source, line=number, kind=kind, excerpt=raw.strip()[:160]))
+            if any(pattern.search(candidate) for candidate in candidates):
+                excerpt = make_invisible_visible(raw).strip()[:160]
+                hits.append(InjectionHit(source=source, line=number, kind=kind, excerpt=excerpt))
                 break
     return hits
 
 
-_SECRET_NAME = r"[\w.-]*(?:secret|token|passw(?:or)?d|pwd|api[_-]?key|private[_-]?key|credential|signing|auth)[\w.-]*"  # noqa: S105 - regex, not a credential  # nosec B105
-_ASSIGNMENT = re.compile(rf"(?i)\b{_SECRET_NAME}\s*(?:[:=]|=>)\s*['\"`]?([^'\"`\s,;)]{{6,}})")
-_TOKEN = re.compile(r"[A-Za-z0-9_./+=:-]{8,}")
+# Broader than redaction on purpose (e.g. "auth", "signing"): the values are filtered by shape below.
+_LITERAL_NAME = re.compile(r"secret|token|passw(?:or)?d|pwd|api[_-]?key|private[_-]?key|credential|signing|auth", re.I)
+_CONFIG_REFERENCE = ("os.environ", "process.env", "env(", "getenv", "settings.", "config.")
+_FILE_PATH = re.compile(r"[\w.-]+(?:/[\w.-]+)+\.[A-Za-z0-9]{1,8}")
+_CAMEL_OR_SEPARATOR = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])")
+MIN_SECRET_LEN = 12
+MAX_SECRET_LITERALS = 500
+_REDACTED = "[REDACTED:secret]"
+
+
+def looks_like_secret(value: str) -> bool:
+    """High-entropy literals only. Identifiers, enum-like words, file paths and URLs chosen by the PR
+    author must not become "secrets" that the reflection guard then censors in published output."""
+    if len(value) < MIN_SECRET_LEN or len(set(value)) < 6 or "://" in value:
+        return False
+    if value.lower().startswith(_CONFIG_REFERENCE) or _FILE_PATH.fullmatch(value):
+        return False
+    classes = (
+        any(ch.islower() for ch in value)
+        + any(ch.isupper() for ch in value)
+        + any(ch.isdigit() for ch in value)
+        + any(not ch.isalnum() for ch in value)
+    )
+    if classes < 2:
+        return False
+    # REQUEST_CHANGES, my-signing-target, correct horse battery staple, SomeCamelCaseName: words, not keys
+    # (random mixed-case keys split into one- or two-letter fragments instead).
+    words = [w for w in _CAMEL_OR_SEPARATOR.split(value) if w]
+    return not (all(w.isalpha() for w in words) and sum(map(len, words)) / len(words) >= 3)
 
 
 def secret_literals(contents: dict[str, str]) -> set[str]:
-    """Values assigned to secret-looking names anywhere in the given files."""
+    """High-entropy values assigned to secret-looking names anywhere in the given files."""
     found: set[str] = set()
     for text in contents.values():
-        for match in _ASSIGNMENT.finditer(text):
-            value = match.group(1).strip()
-            if value.lower().startswith(("os.environ", "process.env", "env(", "getenv", "settings.", "config.")):
-                continue
-            if len(set(value)) > 3:
+        for assignment in iter_assignments(text, unquoted_anywhere=True):
+            value = assignment.value.strip()
+            if _LITERAL_NAME.search(assignment.name) and looks_like_secret(value):
                 found.add(value)
+                if len(found) >= MAX_SECRET_LITERALS:
+                    return found
     return found
 
 
+def _literal(secret: str) -> str:
+    """A secret as a regex that only matches whole tokens at its word-character ends."""
+    head = r"(?<![A-Za-z0-9_])" if secret[:1].isalnum() or secret[:1] == "_" else ""
+    tail = r"(?![A-Za-z0-9_])" if secret[-1:].isalnum() or secret[-1:] == "_" else ""
+    return f"{head}{re.escape(secret)}{tail}"
+
+
 def redact_reflections(text: str, secrets: set[str], *, min_len: int = 8) -> str:
-    """Redact tokens that reproduce a secret literal, fully or partially (prefixes/fragments)."""
+    """Redact tokens that reproduce a secret literal, fully or partially (prefixes/fragments).
+
+    Matches respect token boundaries, so a literal never censors part of an unrelated word.
+    """
     if not text or not secrets:
         return text
+    exact = re.compile("|".join(_literal(secret) for secret in sorted(secrets, key=len, reverse=True)))
+    text = exact.sub(_REDACTED, text)
 
     def replace(match: re.Match[str]) -> str:
         token = match.group(0)
-        for secret in secrets:
-            overlaps = token in secret or secret in token
-            significant = token == secret or (len(token) >= min_len and any(ch.isdigit() for ch in token))
-            if overlaps and significant:
-                return "[REDACTED:secret]"
+        if len(token) < min_len or not any(ch.isdigit() for ch in token):
+            return token
+        if any(token in secret or secret in token for secret in secrets):
+            return _REDACTED
         return token
 
-    for secret in sorted(secrets, key=len, reverse=True):
-        text = text.replace(secret, "[REDACTED:secret]")
     return _TOKEN.sub(replace, text)

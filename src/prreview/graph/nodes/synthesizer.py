@@ -7,8 +7,16 @@ from typing import Any
 from langgraph.runtime import Runtime
 
 from prreview import __version__
+from prreview.diff.parser import parse_patch
 from prreview.domain.models import CheckConclusion, Finding, ReviewEvent, Severity
-from prreview.github.render import AI_DISCLOSURE, annotation, inline_comment, render_template, review_body
+from prreview.github.render import (
+    AI_DISCLOSURE,
+    annotation,
+    inline_comment,
+    render_template,
+    review_body,
+    skipped_files,
+)
 from prreview.graph.context import ReviewContext
 from prreview.graph.nodes._common import kill_switch_active, usage_entry
 from prreview.graph.state import PublishResult, ReviewDecision, ReviewState
@@ -24,12 +32,36 @@ ANNOTATION_BATCH = 50
 MAX_GAPS_LISTED = 5
 
 
+# API fields that must reach GitHub verbatim: values chosen by the PR author must not be able to turn
+# them into "[REDACTED:secret]" (a 422 that drops the review, or comments detached from their file).
+STRUCTURAL_FIELDS = frozenset(
+    {
+        "event",
+        "commit_id",
+        "path",
+        "line",
+        "side",
+        "start_line",
+        "start_side",
+        "end_line",
+        "start_column",
+        "end_column",
+        "annotation_level",
+        "conclusion",
+        "status",
+        "head_sha",
+        "external_id",
+        "details_url",
+    }
+)
+
+
 def guard_payload(value: Any, secrets: set[str]) -> Any:
     """Last line of defence: never echo secret-looking values from the PR back to GitHub."""
     if isinstance(value, str):
         return redact_reflections(value, secrets)
     if isinstance(value, dict):
-        return {k: guard_payload(v, secrets) for k, v in value.items()}
+        return {k: v if k in STRUCTURAL_FIELDS else guard_payload(v, secrets) for k, v in value.items()}
     if isinstance(value, list):
         return [guard_payload(v, secrets) for v in value]
     return value
@@ -173,14 +205,15 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             notes.append("The AI-written summary is unavailable for this run; a deterministic summary is shown.")
 
     changed = {f.path: set(f.added_lines) for f in state.get("changed_files", [])}
+    patches = {f.path: parse_patch(f.patch) for f in state.get("changed_files", [])}
     eligible = [
         f
         for f in findings
         if f.severity.at_least(config.review.min_severity_to_comment)
         and f.location.start_line in changed.get(f.location.path, set())
-        and (not f.location.end_line or f.location.end_line in changed.get(f.location.path, set()))
     ]
     inline = eligible[: config.review.max_inline_comments]
+    skipped = skipped_files(state.get("changed_files", []), state.get("head_contents", {}))
     errors = state.get("errors", [])
     if errors:
         notes.append(f"{len(errors)} non-fatal issue(s) during the run (see run details); results may be partial.")
@@ -231,6 +264,7 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             trace_url=trace_url,
             run_url=run_url,
             meta=meta,
+            skipped=skipped,
         )
 
     secrets = secret_literals(state.get("head_contents", {}))
@@ -239,7 +273,12 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             "commit_id": pr.head_sha,
             "event": event.value,
             "body": render_body(inline),
-            "comments": [inline_comment(f) for f in inline],
+            "comments": [
+                inline_comment(
+                    f, multi_line=patches[f.location.path].same_hunk(f.location.start_line, f.location.last_line)
+                )
+                for f in inline
+            ],
         },
         secrets,
     )
@@ -311,6 +350,7 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
                 lines=lines,
                 trace_url=trace_url,
                 disclosure=AI_DISCLOSURE,
+                skipped=skipped,
             ),
             secrets,
         )

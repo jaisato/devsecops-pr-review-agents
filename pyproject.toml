@@ -27,6 +27,7 @@ dependencies = [
     "langfuse>=5.2.0",
     "langgraph>=1.2.20",
     "langgraph-checkpoint-postgres>=3.2.0",
+    "markdown-it-py>=4.2.0",
     "procrastinate>=3.10.0",
     "psycopg[binary,pool]>=3.3.8",
     "pydantic>=2.9",

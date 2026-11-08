@@ -7,6 +7,7 @@ from typing import Any
 from langgraph.runtime import Runtime
 from langgraph.types import Send
 
+from prreview.diff.lines import line_count
 from prreview.domain.fingerprint import compute_fingerprint, short_id
 from prreview.domain.models import (
     ChangedSymbol,
@@ -191,7 +192,7 @@ def convert_finding(
     file = files.get(raw.path)
     if file is None:
         return None, f"unknown path {raw.path!r}"
-    total_lines = file["content"].count("\n") + 1
+    total_lines = line_count(file["content"])
     if raw.line > total_lines:
         return None, f"line {raw.line} beyond end of {raw.path}"
     changed = set(file["added_lines"])

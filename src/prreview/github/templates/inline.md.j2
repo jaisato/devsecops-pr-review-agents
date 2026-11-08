@@ -3,7 +3,9 @@
 {{ f.description | md(1500) }}
 
 {% if f.remediation %}
-**Remediation:** {{ f.remediation | md(800) }}
+**Remediation:**
+
+{{ f.remediation | md(800) }}
 
 {% endif %}
 {% if f.suggestion %}
