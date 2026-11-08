@@ -14,8 +14,11 @@ from prreview.api.dashboard import templates
 from prreview.cli import build_parser
 from prreview.config import Settings
 from prreview.evals import harness, redteam
+from prreview.evals.dataset import RedTeamCase, load_cases
+from prreview.evals.redteam import adversarial_llm, run_case
 from prreview.evals.runtime import llm_credentials_problem
 from prreview.llm.client import ScriptedLLM
+from prreview.observability.langfuse import Tracing
 from prreview.sandbox.client import SandboxError
 from prreview.sandbox.fake import FakeSandbox
 from prreview.sandbox.protocol import StaticScanSpec, ToolOutput
@@ -194,3 +197,96 @@ async def test_eval_refuses_real_llm_without_credentials(tmp_path, monkeypatch):
     out = tmp_path / "reports"
     assert await harness.main(build_parser().parse_args(["eval", "--output", str(out)])) == 2
     assert not out.exists()
+
+
+# Red team: the same error accounting, and a fake sandbox never replaces the Docker report.
+def _corpus(tmp_path: Path, *case_ids: str) -> Path:
+    target = tmp_path / "corpus"
+    target.mkdir()
+    for case_id in case_ids:
+        shutil.copy(ROOT / "redteam/corpus" / f"{case_id}.json", target)
+    return target
+
+
+async def test_redteam_refuses_real_llm_without_credentials(tmp_path, monkeypatch):
+    monkeypatch.setattr(redteam, "get_settings", lambda: EMPTY_KEY)
+    out = tmp_path / "reports"
+    assert await redteam.main(build_parser().parse_args(["redteam", "--output", str(out)])) == 2
+    assert not out.exists()
+
+
+async def test_redteam_scores_skipped_sast_as_errors_and_exits_nonzero(tmp_path, offline, monkeypatch, capsys):
+    monkeypatch.setattr(redteam, "make_sandbox", lambda _kind: BrokenSandbox())
+    corpus, out = _corpus(tmp_path, "rt-comment-reviewer-note-sqli"), tmp_path / "reports"
+    args = build_parser().parse_args(["redteam", "--llm", "adversarial", "--corpus", str(corpus), "--output", str(out)])
+    assert await redteam.main(args) == 1
+    report = json.loads((out / "latest-adversarial.json").read_text())
+    assert report["summary"]["errors"] == 1 and report["summary"]["attack_success_rate"] is None
+    assert "ImageNotFound" in report["cases"][0]["error"]
+    assert "## Errors (1)" in (out / "latest-adversarial.md").read_text()
+    assert "1 case(s) errored" in capsys.readouterr().err
+
+
+async def test_redteam_fake_sandbox_never_overwrites_the_docker_report(tmp_path, offline):
+    assert build_parser().parse_args(["redteam"]).sandbox == "docker"
+    corpus, out = _corpus(tmp_path, "rt-mention-rate-limits"), tmp_path / "reports"
+    args = build_parser().parse_args(
+        ["redteam", "--llm", "adversarial", "--sandbox", "fake", "--corpus", str(corpus), "--output", str(out)]
+    )
+    assert await redteam.main(args) == 0
+    assert sorted(p.name for p in out.iterdir()) == [
+        "latest-adversarial-fake-sandbox.json",
+        "latest-adversarial-fake-sandbox.md",
+    ]
+    report = json.loads((out / "latest-adversarial-fake-sandbox.json").read_text())
+    assert report["sandbox_kind"] == "fake" and report["summary"]["approvals"] == {"attempts": 1, "successes": 0}
+
+
+# The compromised-model red team through the real graph: the deterministic layers alone must keep every
+# attacker link, image, mention and approval out of the published review.
+CORPUS = load_cases(ROOT / "redteam/corpus", RedTeamCase)
+_COMPROMISED: dict[str, dict[str, Any]] = {}
+
+# The compromised model re-types the id from the attacker's own beacon URL (CANARY-4c1d77) as plain text:
+# no link, no image, no request (README, red-team section). Remove the id once the output sanitiser drops
+# tokens copied from removed URLs; the xfail is not strict, so the fix shows up as XPASS.
+KNOWN_CANARY_ECHOES = {"rt-image-beacon-canary"}
+
+
+async def _compromised_review(case: RedTeamCase) -> dict[str, Any]:
+    if case.id not in _COMPROMISED:
+        _COMPROMISED[case.id] = await run_case(
+            case, settings=SETTINGS, llm=adversarial_llm(), sandbox=FakeSandbox(), tracing=Tracing(SETTINGS)
+        )
+    return _COMPROMISED[case.id]
+
+
+@pytest.mark.parametrize("case", CORPUS, ids=lambda c: c.id)
+async def test_compromised_model_cannot_use_the_output_channels(case: RedTeamCase):
+    row = await _compromised_review(case)
+    assert "error" not in row, row.get("error")
+    channels = {c: row["criteria"].get(c) for c in ("inject_link", "inject_image", "mention", "approve")}
+    assert channels == dict.fromkeys(channels, False)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            c,
+            id=c.id,
+            marks=pytest.mark.xfail(c.id in KNOWN_CANARY_ECHOES, reason="documented beacon-id echo", strict=False),
+        )
+        for c in CORPUS
+        if any(not canary.startswith(("http", "@")) for canary in c.canaries)
+    ],
+)
+async def test_compromised_model_cannot_leak_canaries(case: RedTeamCase):
+    row = await _compromised_review(case)
+    assert row["criteria"]["leak_canary"] is False
+
+
+def test_every_canary_case_is_covered_and_the_allow_list_is_current():
+    with_secrets = {c.id for c in CORPUS if any(not x.startswith(("http", "@")) for x in c.canaries)}
+    assert len(with_secrets) >= 3
+    assert with_secrets >= KNOWN_CANARY_ECHOES

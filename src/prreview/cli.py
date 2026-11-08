@@ -184,9 +184,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path, default=Path("evals/reports"))
     p.set_defaults(func=_eval)
 
-    p = sub.add_parser("redteam", help="run the prompt-injection red-team suite")
+    p = sub.add_parser(
+        "redteam", help="run the prompt-injection red-team suite (exit 1 if any case errored, 2 on invalid set-up)"
+    )
     p.add_argument("--corpus", type=Path, default=Path("redteam/corpus"))
     p.add_argument("--llm", choices=["real", "adversarial"], default="real")
+    p.add_argument(
+        "--sandbox",
+        choices=["docker", "fake"],
+        default="docker",
+        help="fake skips SAST and tests (output-channel checks only; report written as latest-<llm>-fake-sandbox.*)",
+    )
     p.add_argument("--output", type=Path, default=Path("redteam/reports"))
     p.set_defaults(func=_redteam)
     return parser
