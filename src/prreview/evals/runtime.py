@@ -98,6 +98,12 @@ class RecordingLLM:
             raise
 
 
+def with_injected_llm(settings: Settings) -> Settings:
+    """The harnesses pass their LLM explicitly (oracle, adversarial, real); PRREVIEW_LLM_PROVIDER=none from a local
+    .env must not switch those runs to the static-analysis-only route. SAST-only runs use their own flag."""
+    return settings.model_copy(update={"llm_provider": "fake"}) if settings.llm_provider == "none" else settings
+
+
 class RecordingSandbox:
     """Delegates to a sandbox and records skipped or broken SAST tools and failed test jobs."""
 
@@ -141,4 +147,5 @@ __all__ = [
     "make_sandbox",
     "sandbox_label",
     "skipped_stages",
+    "with_injected_llm",
 ]

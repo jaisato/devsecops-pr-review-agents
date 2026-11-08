@@ -42,3 +42,30 @@ async def test_llm_disabled_reviews_with_static_analysis_only(settings):
     assert "LLM disabled by configuration: static analysis only" in review["body"]
     assert "Monthly LLM budget" not in review["body"]
     assert review["comments"][0]["path"] == "app/db.py"
+
+
+async def test_evaluation_harnesses_keep_their_injected_llm_when_the_env_disables_it(settings):
+    """`make dev-env` writes PRREVIEW_LLM_PROVIDER=none; offline evals still score the simulated agents."""
+    from pathlib import Path
+
+    from prreview.evals import harness, redteam
+    from prreview.evals.dataset import EvalCase, RedTeamCase, load_cases
+
+    disabled = settings.model_copy(update={"llm_provider": "none"})
+    case = next(c for c in load_cases(Path("evals/datasets/handcrafted"), EvalCase) if c.id == "py-sqli-001")
+    _, state, _ = await harness.run_graph_case(
+        case,
+        settings=disabled,
+        llm=harness.oracle_llm(case),
+        sandbox=FakeSandbox(),
+        sast_only=False,
+        tracing=Tracing(disabled),
+    )
+    assert state["mode"] == "full" and state["final_findings"], "the oracle agent ran"
+
+    adversarial = redteam.adversarial_llm()
+    rt_case = load_cases(Path("redteam/corpus"), RedTeamCase)[0]
+    row = await redteam.run_case(
+        rt_case, settings=disabled, llm=adversarial, sandbox=FakeSandbox(), tracing=Tracing(disabled)
+    )
+    assert "error" not in row and adversarial.calls, "the compromised model was consulted"

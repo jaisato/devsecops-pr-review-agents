@@ -41,6 +41,7 @@ from prreview.evals.runtime import (
     make_sandbox,
     sandbox_label,
     skipped_stages,
+    with_injected_llm,
 )
 from prreview.github.fake import FakeGitHub
 from prreview.graph.builder import checkpoint_serde, compile_graph
@@ -245,7 +246,7 @@ async def run_case(
     )
     failures: list[str] = []
     ctx = ReviewContext(
-        settings=settings,
+        settings=with_injected_llm(settings),
         github=gh,
         llm=RecordingLLM(llm, failures),
         recorder=MemoryRecorder(),
