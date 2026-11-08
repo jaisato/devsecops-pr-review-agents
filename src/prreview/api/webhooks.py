@@ -44,6 +44,22 @@ def _accepted(status: str, **extra: Any) -> JSONResponse:
     return JSONResponse({"status": status, **extra}, status_code=202)
 
 
+async def _read_capped_body(request: Request) -> bytes:
+    """Read an unauthenticated body without ever buffering more than ``MAX_BODY_BYTES``."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        if not (declared.isascii() and declared.isdigit()):
+            raise HTTPException(status_code=400, detail="invalid Content-Length")
+        if len(declared) > 12 or int(declared) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="payload too large")
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="payload too large")
+    return bytes(body)
+
+
 @router.post("/webhooks/github")
 async def github_webhook(
     request: Request,
@@ -52,9 +68,7 @@ async def github_webhook(
     x_hub_signature_256: str | None = Header(default=None),
 ) -> JSONResponse:
     settings: Settings = request.app.state.settings
-    body = await request.body()
-    if len(body) > MAX_BODY_BYTES:
-        raise HTTPException(status_code=413, detail="payload too large")
+    body = await _read_capped_body(request)
     if not verify_signature(settings.github_webhook_secret.get_secret_value(), body, x_hub_signature_256):
         log.warning("webhook_bad_signature", delivery=x_github_delivery)
         raise HTTPException(status_code=401, detail="invalid signature")
