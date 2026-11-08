@@ -14,7 +14,17 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from prreview.diff.lines import split_lines
+from prreview.diff.parser import parse_patch
 from prreview.github.gateway import GitHubError
+
+REVIEW_EVENTS = frozenset({"APPROVE", "REQUEST_CHANGES", "COMMENT"})
+
+
+class UnprocessableEntityError(GitHubError):
+    """What GitHub answers (HTTP 422) to a review it cannot apply, e.g. a comment outside the diff."""
+
+    status_code = 422
 
 
 @dataclass
@@ -180,11 +190,35 @@ class FakeGitHub:
         self.check_runs[check_run_id].update(payload)
 
     async def create_review(self, owner: str, repo: str, number: int, payload: dict[str, Any]) -> int:
+        await self._validate_review(owner, repo, number, payload)
         review_id = next(self._ids)
         self.reviews.append({"id": review_id, "repo": f"{owner}/{repo}", "number": number, **payload})
         for hook in self.after_review_hooks:
             hook(owner, repo, number)
         return review_id
+
+    async def _validate_review(self, owner: str, repo: str, number: int, payload: dict[str, Any]) -> None:
+        """Reject what the GitHub API rejects with 422: unknown events/commits and comments that are not
+        anchored to lines of the pull request diff (multi-line comments must stay within one hunk)."""
+        event = payload.get("event")
+        if event is not None and event not in REVIEW_EVENTS:
+            raise UnprocessableEntityError(f"422: invalid review event {event!r}")
+        commit_id = payload.get("commit_id")
+        if commit_id and commit_id not in self._repo(owner, repo).snapshots:
+            raise UnprocessableEntityError(f"422: commit_id {commit_id!r} is not part of the pull request")
+        patches = {
+            f["filename"]: parse_patch(f.get("patch")) for f in await self.list_pull_request_files(owner, repo, number)
+        }
+        for comment in payload.get("comments", []):
+            lines = patches.get(comment.get("path", ""))
+            if lines is None:
+                raise UnprocessableEntityError(f"422: path {comment.get('path')!r} is not part of the diff")
+            line = comment.get("line")
+            if not isinstance(line, int) or lines.hunk_of(line) is None:
+                raise UnprocessableEntityError(f"422: line {line!r} of {comment['path']} is not part of the diff")
+            start = comment.get("start_line")
+            if start is not None and (not isinstance(start, int) or start > line or not lines.same_hunk(start, line)):
+                raise UnprocessableEntityError("422: start_line must be part of the same hunk as the line")
 
     async def create_issue_comment(self, owner: str, repo: str, number: int, body: str) -> int:
         comment_id = next(self._ids)
@@ -209,7 +243,8 @@ class FakeGitHubFactory:
 
 
 def _patch(before: str, after: str) -> tuple[str, int, int]:
-    diff = list(difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=3))[2:]
+    # Lines end at "\n" only, as in git: GitHub numbers the diff of form feeds or U+2028 the same way.
+    diff = list(difflib.unified_diff(split_lines(before), split_lines(after), lineterm="", n=3))[2:]
     adds = sum(1 for line in diff if line.startswith("+"))
     dels = sum(1 for line in diff if line.startswith("-"))
     return "\n".join(diff), adds, dels

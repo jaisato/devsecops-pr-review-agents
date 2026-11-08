@@ -7,6 +7,8 @@ from typing import Any
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
+from prreview.diff.lines import split_lines
+
 PROMPT_VERSIONS: dict[str, str] = {
     "diff_triage": "2026-11-07.1",
     "security_review": "2026-11-07.1",
@@ -39,9 +41,16 @@ def numbered(
     context: int = 8,
     max_lines: int = 400,
     start: int = 1,
+    max_line_chars: int = 500,
 ) -> str:
-    """Render code with line numbers; for long files keep windows around focus lines."""
-    rows = source.splitlines()
+    """Render code with line numbers (git numbering); for long files keep windows around focus lines.
+
+    Very long lines (minified code) are cut for the prompt instead of excluding the whole file.
+    """
+    rows = [
+        row if len(row) <= max_line_chars else f"{row[:max_line_chars]} …[{len(row) - max_line_chars} more characters]"
+        for row in split_lines(source)
+    ]
     total = len(rows)
     focus = focus or set()
     keep: set[int]
