@@ -125,6 +125,10 @@ class RecordingSandbox:
             raise
         if run.error:
             self.failures.append(f"sandbox {spec.snapshot} test run: {run.error}")
+        elif not run.install_ok:
+            self.failures.append(f"sandbox {spec.snapshot} test run: dependency installation failed")
+        elif run.timed_out:
+            self.failures.append(f"sandbox {spec.snapshot} test run: timed out")
         return run
 
 

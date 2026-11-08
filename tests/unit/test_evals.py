@@ -288,6 +288,21 @@ async def test_recording_sandbox_flags_broken_tools_and_failed_test_jobs():
     assert failures[-1] == "sandbox head test run: ImageNotFound"
 
 
+@pytest.mark.parametrize(
+    ("run", "reason"),
+    [
+        ({"install_ok": False}, "dependency installation failed"),
+        ({"install_ok": True, "timed_out": True}, "timed out"),
+    ],
+)
+async def test_recording_sandbox_flags_failed_installs_and_timeouts_without_an_error(run, reason):
+    failures: list[str] = []
+    inner = FakeSandbox(test_runner=lambda spec, _archive: SandboxRun(snapshot=spec.snapshot, **run))
+    spec = TestRunSpec(snapshot="base", ecosystem="python", framework="pytest", test_files={"t.py": ""})
+    await RecordingSandbox(inner, failures).run_tests(installation_id=1, archive=b"", spec=spec)
+    assert failures == [f"sandbox base test run: {reason}"]
+
+
 # Red team: errors are counted, approvals are structural, a compromised model is checked on every channel.
 def test_redteam_summary_and_markdown_count_errors():
     rows = [
