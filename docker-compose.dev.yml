@@ -135,9 +135,22 @@ services:
       - host.docker.internal:host-gateway
     # Procrastinate stops fetching jobs on SIGTERM and lets running reviews finish.
     stop_grace_period: 2m
-    # The image healthcheck probes the api port; the worker has no HTTP listener.
+    # The worker has no HTTP listener: it is healthy while its Procrastinate heartbeat is fresh.
+    # (A disabled healthcheck makes `docker compose up --wait` fail on recent Compose versions.)
     healthcheck:
-      disable: true
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import os, psycopg;
+          c = psycopg.connect(os.environ['PRREVIEW_DATABASE_URL'], connect_timeout=5);
+          n = c.execute("SELECT count(*) FROM procrastinate_workers WHERE last_heartbeat > now() - interval '60 seconds'").fetchone()[0];
+          raise SystemExit(0 if n else 1)
+      interval: 15s
+      timeout: 10s
+      retries: 4
+      start_period: 30s
     depends_on:
       migrate:
         condition: service_completed_successfully
