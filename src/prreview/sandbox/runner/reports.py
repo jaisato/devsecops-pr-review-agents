@@ -270,6 +270,8 @@ def python_changed_line_coverage(coverage_json: bytes, changed: dict[str, list[i
     for path, lines in changed.items():
         entry = files.get(path) or files.get(f"./{path}")
         if entry is None:
+            # Never imported by the tests: its changed lines count as not covered (conservative, never inflated).
+            executable += len(lines)
             continue
         executed = set(entry.get("executed_lines", []))
         runnable = executed | set(entry.get("missing_lines", []))
@@ -289,6 +291,8 @@ def istanbul_changed_line_coverage(
     for path, lines in changed.items():
         entry = by_rel.get(path)
         if entry is None:
+            # Not instrumented (no test imported it): its changed lines count as not covered.
+            executable += len(lines)
             continue
         hits: dict[int, int] = {}
         for sid, loc in entry.get("statementMap", {}).items():

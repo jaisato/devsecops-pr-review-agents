@@ -92,7 +92,12 @@ def _spec(
     tests: list[GeneratedTest], ecosystem: str, state: ReviewState, snapshot: str, extra: dict[str, str] | None = None
 ) -> TestRunSpec:
     fw = frameworks(state)[ecosystem]
-    changed = {f.path: f.added_lines for f in state.get("changed_files", []) if f.reviewable}
+    # Coverage is computed over the changed source files of this ecosystem only (not configs, docs or other languages).
+    changed = {
+        f.path: f.added_lines
+        for f in state.get("changed_files", [])
+        if f.reviewable and f.added_lines and f.language is not None and f.language.ecosystem == ecosystem
+    }
     info = RepoSnapshotInfo(paths=state.get("repo_paths", []))
     roots = sorted({module_for_path(p, info)[1] for p in changed if p.endswith(".py")} | {""})
     return TestRunSpec(

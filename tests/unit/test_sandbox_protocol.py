@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import tarfile
 import time
 
@@ -186,3 +187,10 @@ def test_webhook_signature():
 def test_command_parsing(body, expected):
     command = parse_command(body)
     assert (command.name, command.argument) == expected if expected else command is None
+
+
+def test_changed_modules_missing_from_the_coverage_report_count_as_uncovered():
+    cov = json.dumps({"files": {"app/a.py": {"executed_lines": [1], "missing_lines": []}}}).encode()
+    assert python_changed_line_coverage(cov, {"app/a.py": [1], "app/b.py": [3]}) == 0.5
+    ist = json.dumps({"/work/src/src/a.js": {"statementMap": {"0": {"start": {"line": 1}}}, "s": {"0": 1}}}).encode()
+    assert istanbul_changed_line_coverage(ist, {"src/a.js": [1], "src/b.js": [2, 3]}) == round(1 / 3, 4)
