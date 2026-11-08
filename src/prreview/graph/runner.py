@@ -125,5 +125,16 @@ async def resume_review(
             snapshot = await graph.aget_state({"configurable": {"thread_id": run_id}})
             await _fail(ctx, run_id, pr, (snapshot.values or {}).get("check_run_id"), exc)
             raise
-        trace.publish(result.get("pr") or pr.model_copy(update={"private": True}))
+        # The checkpoint's visibility may predate a privatization: ask GitHub again before publishing the trace.
+        trace.publish(await _current_visibility(ctx, result.get("pr") or pr))
     return result
+
+
+async def _current_visibility(ctx: ReviewContext, pr: PullRequestRef) -> PullRequestRef:
+    """The pull request with the repository visibility GitHub reports now; private when it cannot be confirmed."""
+    try:
+        data = await ctx.github.get_pull_request(pr.owner, pr.repo, pr.number)
+        private = bool(data["base"]["repo"].get("private", True))
+    except Exception:
+        private = True
+    return pr.model_copy(update={"private": private})

@@ -116,3 +116,46 @@ async def test_run_review_keeps_the_trace_private_without_fresh_metadata(tracing
     )
     await run_review(StubGraph({"status": "skipped"}), ctx, t, run_id="run-1", pr=_pr(private=False))
     assert fake.public_calls == 0
+
+
+class ResumableGraph(StubGraph):
+    async def aget_state(self, config: dict[str, Any]) -> Any:
+        return type("Snapshot", (), {"interrupts": [type("Interrupt", (), {"id": "int-1"})()], "values": {}})()
+
+
+class VisibilityGitHub:
+    def __init__(self, private: bool | None) -> None:
+        self.private = private
+
+    async def get_pull_request(self, owner: str, repo: str, number: int) -> dict[str, Any]:
+        if self.private is None:
+            raise RuntimeError("GitHub unavailable")
+        return {"base": {"repo": {"private": self.private}}}
+
+
+@pytest.mark.parametrize(("github_private", "expected"), [(True, 0), (None, 0), (False, 1)])
+async def test_resume_publishes_by_the_visibility_github_reports_now(tracing, github_private, expected):
+    from prreview.graph.runner import resume_review
+    from prreview.graph.state import ApprovalDecision
+
+    t, fake = tracing
+    ctx = ReviewContext(
+        settings=t.settings,
+        github=VisibilityGitHub(github_private),  # type: ignore[arg-type]
+        llm=None,  # type: ignore[arg-type]
+        recorder=MemoryRecorder(),
+        sandbox=None,
+        osv=None,
+    )
+    # The checkpoint still says public: the repository was made private while the run awaited approval.
+    graph = ResumableGraph({"pr": _pr(private=False), "status": "completed"})
+    await resume_review(
+        graph,
+        ctx,
+        t,
+        run_id="run-1",
+        pr=_pr(private=False),
+        pending_interrupt_id="int-1",
+        decision=ApprovalDecision(action="publish", actor="maintainer"),
+    )
+    assert fake.public_calls == expected
