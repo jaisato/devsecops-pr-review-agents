@@ -25,10 +25,23 @@ def finding_key(finding: Finding) -> str:
     return _WS.sub(" ", finding.title.lower()).strip()
 
 
+def _anchor(finding: Finding) -> str:
+    snippet = _normalize_snippet(finding.snippet)
+    if not snippet:
+        return str(finding.location.start_line)
+    if "[redacted" in snippet:
+        # Different secrets redact to the same text, so the text cannot tell them apart.
+        return f"{snippet}|{finding.rule_id or ''}|{finding.location.start_line}"
+    return snippet
+
+
 def compute_fingerprint(finding: Finding) -> str:
-    """Line-independent when a snippet is available, so it survives unrelated edits."""
-    anchor = _normalize_snippet(finding.snippet) or str(finding.location.start_line)
-    raw = f"{finding.location.path}|{finding_key(finding)}|{anchor}"
+    """Line-independent when a snippet identifies the finding, so it survives unrelated edits.
+
+    A redacted snippet does not identify it: a dismissed secret that moves is reported again, which is
+    the safe direction, while dismissing one secret never hides another.
+    """
+    raw = f"{finding.location.path}|{finding_key(finding)}|{_anchor(finding)}"
     return hashlib.sha256(raw.encode()).hexdigest()[:20]
 
 
