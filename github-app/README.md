@@ -19,6 +19,8 @@ The app never requests write access to code, never pushes commits and never appr
 ## Steps
 
 1. Replace `REPLACE_WITH_PUBLIC_BASE_URL` with the public URL of the API (for example `https://review.example.eu`).
+   `url` is the App's homepage, linked from its public GitHub page: it must point to a page that everyone can open
+   before the App is made public. The default is the dashboard; the repository works only once it is public.
 2. Open `https://github.com/settings/apps/new?state=<random>` (or the organisation equivalent) and submit the manifest
    with a small HTML form, or use `scripts/create_github_app.py` which serves that form locally and exchanges the code
    for the credentials (`POST /app-manifests/{code}/conversions`).

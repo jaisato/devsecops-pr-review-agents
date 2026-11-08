@@ -102,6 +102,9 @@ Coolify (locked). Sources:
 The compose file passes each secret only to the process that uses it: `api` gets the webhook
 secret, `worker` the GitHub App private key and the LLM, Langfuse and sandbox secrets, `migrate`
 only the database URL. A Vertex AI service-account file is mounted into `worker` only.
+`PRREVIEW_ALLOWLIST_REQUEST_URL` and `PRREVIEW_SECURITY_CONTACT` are the dashboard's public links:
+while the repository is private they must point to a page outsiders can open (see
+`app.env.example`).
 
 ## 6. Migrate and first deploy
 
@@ -209,6 +212,14 @@ from a private repository are private. Choose one:
    current tag (*Run workflow* on the tag) to publish a signed digest of it.
 2. Set `ENABLE_SCORECARD=true`.
 3. Add required reviewers to the `production` environment.
+4. Settings -> Code security: enable **Private vulnerability reporting** (SECURITY.md announces it),
+   then set `PRREVIEW_SECURITY_CONTACT` to
+   `https://github.com/jaisato/devsecops-pr-review-agents/security/advisories/new` and
+   `PRREVIEW_ALLOWLIST_REQUEST_URL` to the issue form
+   `https://github.com/jaisato/devsecops-pr-review-agents/issues/new?template=allowlist-request.yml`
+   in Coolify, and redeploy.
+5. The GitHub App's homepage (`url`) may now point at the repository instead of the dashboard
+   ([github-app/README.md](../../github-app/README.md)).
 
 ## Upgrades
 

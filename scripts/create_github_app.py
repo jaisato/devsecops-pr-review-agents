@@ -24,12 +24,15 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
+PLACEHOLDER = "https://REPLACE_WITH_PUBLIC_BASE_URL"
 
 
 def build_manifest(base_url: str, port: int) -> dict:
     manifest = json.loads((ROOT / "github-app/manifest.json").read_text())
-    manifest["hook_attributes"]["url"] = f"{base_url.rstrip('/')}/webhooks/github"
-    manifest["url"] = manifest.get("url") or base_url
+    base = base_url.rstrip("/")
+    manifest["hook_attributes"]["url"] = f"{base}/webhooks/github"
+    # The homepage must be public: the dashboard unless the manifest names another page.
+    manifest["url"] = (manifest.get("url") or f"{PLACEHOLDER}/").replace(PLACEHOLDER, base)
     manifest["redirect_url"] = f"http://localhost:{port}/callback"
     return manifest
 

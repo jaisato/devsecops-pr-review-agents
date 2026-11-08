@@ -78,9 +78,8 @@ def create_app(
     app.state.sessions = sessions
     app.state.enqueuer = enqueuer
     app.state.control = control
-    app.state.allowlist_request_url = (
-        "https://github.com/jaisato/devsecops-pr-review-agents/issues/new?template=allowlist-request.yml"
-    )
+    app.state.allowlist_request_url = settings.allowlist_request_url
+    app.state.security_contact = settings.security_contact
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:

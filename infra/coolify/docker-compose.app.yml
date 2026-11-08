@@ -70,6 +70,9 @@ services:
     environment:
       <<: *env-app
       PRREVIEW_GITHUB_WEBHOOK_SECRET: ${PRREVIEW_GITHUB_WEBHOOK_SECRET:?}
+      # Dashboard links; they must open for people without access to the repository (SECURITY.md).
+      PRREVIEW_ALLOWLIST_REQUEST_URL: ${PRREVIEW_ALLOWLIST_REQUEST_URL:-https://github.com/jaisato/devsecops-pr-review-agents/issues/new?template=allowlist-request.yml}
+      PRREVIEW_SECURITY_CONTACT: ${PRREVIEW_SECURITY_CONTACT:-https://github.com/jaisato}
     expose:
       - "8000"
     depends_on:

@@ -1,9 +1,14 @@
 # Security policy
 
 ## Reporting a vulnerability
-Please report vulnerabilities privately through
-[GitHub Security Advisories](https://github.com/jaisato/devsecops-pr-review-agents/security/advisories/new).
-Do not open public issues for security problems.
+Report vulnerabilities privately. Do not open public issues, discussions or pull requests for security problems.
+
+- **While this repository is private** (now): e-mail the maintainer at the address shown on the GitHub profile
+  [@jaisato](https://github.com/jaisato), subject `SECURITY: devsecops-pr-review-agents`, with the affected component,
+  version or image digest, reproduction steps and impact. The deployed service links this contact from its dashboard.
+- **Once the repository is public**, private vulnerability reporting will be enabled: then use
+  [GitHub Security Advisories](https://github.com/jaisato/devsecops-pr-review-agents/security/advisories/new).
+  E-mail keeps working.
 
 - Acknowledgement within 3 working days, triage within 7 days.
 - Coordinated disclosure: we agree a publication date with you (90 days by default).
