@@ -254,6 +254,52 @@ def test_url_passwords_of_any_length_are_redacted() -> None:
     assert redact_text(f"postgres://admin:{LONG_SECRET}@db/app") == "postgres://admin:[REDACTED]@db/app"
 
 
+@pytest.mark.parametrize(
+    ("template", "name"),
+    [
+        ('API_KEY: str = "{}"', "API_KEY"),
+        ('def connect(api_key: Optional[str] = "{}"):', "api_key"),
+        ('token: str | None = "{}"', "token"),
+        ('API_TOKEN: Final[str] = "{}"', "API_TOKEN"),
+        ('const apiKey: string = "{}";', "apiKey"),
+        ("private readonly secret: string | undefined = '{}';", "secret"),
+        ('apiKey?: string = "{}"', "apiKey"),
+    ],
+)
+def test_annotated_assignments_keep_the_variable_name(template: str, name: str) -> None:
+    value = "a8f3k2j9d0s7q1w4e5r6"
+    text = template.format(value)
+    assert value not in redact_text(text)
+    assert name in redact_text(text)
+    assert secret_literals({"a.py": text}) == {value}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'note: see password = "a8f3k2j9d0s7q1w4e5r6"',
+        '# example: API_KEY = "a8f3k2j9d0s7q1w4e5r6"',
+        '[REDACTED:github_token] and [REDACTED:aws_access_key] and password = "a8f3k2j9d0s7q1w4e5r6"',
+    ],
+)
+def test_a_colon_earlier_in_the_line_does_not_hide_an_assignment(text: str) -> None:
+    assert "a8f3k2j9d0s7q1w4e5r6" not in redact_text(text)
+    assert secret_literals({"a.py": text}) == {"a8f3k2j9d0s7q1w4e5r6"}
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'const { token: alias, other = "fallback" } = options',
+        'lambda token: token == "abcdefgh1"',
+        'author: str = "Jane Doe"',
+    ],
+)
+def test_annotation_parsing_does_not_invent_secrets(code: str) -> None:
+    assert redact_text(code) == code
+    assert secret_literals({"a.py": code}) == set()
+
+
 def test_secret_literals_stay_bounded_in_total_size() -> None:
     big = {f"big{i}.py": f'token = "Ab1+_{i}{"xY9" * 40_000}"' for i in range(3)}
     found = secret_literals({**big, "small.py": 'token = "Ab1+_small-value"'})
@@ -270,6 +316,7 @@ def test_secret_literals_stay_bounded_in_total_size() -> None:
         "https://u:" + "a" * 200_000,
         ('password = "' + "a" * 50 + "\n") * 4_000,
         ('a = "' + "b" * 50 + '" ') * 4_000,
+        "token: a " * 30_000,
     ],
 )
 def test_redaction_stays_linear_without_a_value_limit(text: str) -> None:

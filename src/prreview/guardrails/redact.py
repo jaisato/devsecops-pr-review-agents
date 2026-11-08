@@ -37,10 +37,16 @@ _URL_CREDENTIALS = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}://[^
 _PEM_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
 _PEM_END = re.compile(r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
 
+_QUOTED_VALUE = r"(?:\"(?P<dq>[^\"\n]{6,})\"|'(?P<sq>[^'\n]{6,})'|`(?P<bq>[^`\n]{6,})`)"
 # name = "value" / name: 'value' / {"name": "value"} / headers['name'] = `value` / name := "value" / name => "value"
 _QUOTED_ASSIGNMENT = re.compile(
-    r"(?<![\w.-])(?P<name>[\w.-]{1,100})(?P<sep>['\"]?\]?\s*(?:=>|:=|[:=])\s*)"
-    r"(?:\"(?P<dq>[^\"\n]{6,})\"|'(?P<sq>[^'\n]{6,})'|`(?P<bq>[^`\n]{6,})`)"
+    r"(?<![\w.-])(?P<name>[\w.-]{1,100})(?P<sep>['\"]?\]?\s*(?:=>|:=|[:=])\s*)" + _QUOTED_VALUE
+)
+# name: str = "value" / name?: string | null = "value". A pass of its own: in API_KEY: str = "x" the pattern above
+# sees an assignment to "str", and in note: password = "x" this one sees "note"; together they cover both readings.
+_ANNOTATED_ASSIGNMENT = re.compile(
+    r"(?<![\w.-])(?P<name>[\w.-]{1,100})"
+    r"(?P<sep>\??:[ \t]*[\w.\[\]<>|&?][\w.\[\]<>|&? \t]{0,80}?=(?![=>])[ \t]*)" + _QUOTED_VALUE
 )
 # Unquoted NAME=value / name: value at the start of a line (.env files, shell, YAML, .npmrc).
 _LINE_ASSIGNMENT = re.compile(
@@ -73,9 +79,10 @@ class Assignment:
 
 def iter_assignments(text: str, *, unquoted_anywhere: bool = False) -> Iterator[Assignment]:
     """Literal values assigned to any name (callers filter on the name); linear time."""
-    for match in _QUOTED_ASSIGNMENT.finditer(text):
-        value = match.group("dq") or match.group("sq") or match.group("bq") or ""
-        yield Assignment(match.group("name"), value, quoted=True)
+    for quoted in (_QUOTED_ASSIGNMENT, _ANNOTATED_ASSIGNMENT):
+        for match in quoted.finditer(text):
+            value = match.group("dq") or match.group("sq") or match.group("bq") or ""
+            yield Assignment(match.group("name"), value, quoted=True)
     pattern = _INLINE_ASSIGNMENT if unquoted_anywhere else _LINE_ASSIGNMENT
     for match in pattern.finditer(text):
         value = match.group("value")
@@ -120,6 +127,7 @@ _REDACTIONS: list[Callable[[str], str]] = [
     lambda text: _BEARER.sub(lambda m: f"{m.group(1)}[REDACTED:token]", text),
     lambda text: _URL_CREDENTIALS.sub(lambda m: f"{m.group(1)}[REDACTED]{m.group(3)}", text),
     lambda text: _QUOTED_ASSIGNMENT.sub(_redact_quoted, text),
+    lambda text: _ANNOTATED_ASSIGNMENT.sub(_redact_quoted, text),
     lambda text: _LINE_ASSIGNMENT.sub(_redact_line, text),
 ]
 
