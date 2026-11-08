@@ -15,6 +15,7 @@ from pathlib import PurePosixPath
 import httpx
 import yaml
 
+from prreview.diff.lines import split_lines
 from prreview.domain.fingerprint import compute_fingerprint, short_id
 from prreview.domain.models import Evidence, EvidenceKind, Finding, FindingSource, Location, Severity
 from prreview.domain.owasp import normalize_cwe, owasp_for_cwes
@@ -91,7 +92,7 @@ def parse_dependencies(path: str, content: str) -> set[Dependency]:
 
 def _requirements(content: str) -> set[Dependency]:
     out: set[Dependency] = set()
-    for raw in content.splitlines():
+    for raw in split_lines(content):
         line = raw.split("#", 1)[0].strip()
         match = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?\s*==\s*([A-Za-z0-9.+!_-]+)", line)
         if match:
@@ -122,7 +123,7 @@ def _package_lock(content: str) -> set[Dependency]:
 def _yarn_lock(content: str) -> set[Dependency]:
     out: set[Dependency] = set()
     current: list[str] = []
-    for line in content.splitlines():
+    for line in split_lines(content):
         if line and not line.startswith((" ", "#")) and line.rstrip().endswith(":"):
             specs = [s.strip().strip('"') for s in line.rstrip(":").split(",")]
             current = [re.sub(r"@(npm:)?[^@]*$", "", s) for s in specs if s]
@@ -192,7 +193,7 @@ def _finding(path: str, dep: Dependency, vuln: dict, content: str) -> Finding:
     severity = _SEVERITY.get(str(db.get("severity", "MODERATE")).upper(), Severity.MEDIUM)
     cwes = [c for c in (normalize_cwe(x) for x in db.get("cwe_ids", [])) if c] or ["CWE-1395"]
     aliases = ", ".join(vuln.get("aliases", [])[:3])
-    line = next((i for i, text in enumerate(content.splitlines(), start=1) if dep.name in text), 1)
+    line = next((i for i, text in enumerate(split_lines(content), start=1) if dep.name in text), 1)
     finding = Finding(
         id=f"sca:osv:{short_id(path, dep.name, dep.version, vid)}",
         source=FindingSource.SCA,

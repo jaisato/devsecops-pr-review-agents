@@ -7,7 +7,7 @@ from typing import Any
 from langgraph.runtime import Runtime
 from langgraph.types import Send
 
-from prreview.diff.lines import line_count
+from prreview.diff.lines import line_count, split_lines
 from prreview.domain.fingerprint import compute_fingerprint, short_id
 from prreview.domain.models import (
     ChangedSymbol,
@@ -55,7 +55,7 @@ def _file_risk(path: str, state: ReviewState) -> int:
 
 def slice_changed_lines(content: str, added_lines: list[int]) -> list[list[int]]:
     """Split a file's changed lines into slices whose numbered view (with context) fits one prompt."""
-    total = len(content.splitlines())
+    total = line_count(content)
     lines = sorted(set(added_lines))
     if total <= RENDER_MAX_LINES:
         return [lines]
@@ -230,7 +230,7 @@ def convert_finding(
         Evidence(kind=EvidenceKind.LLM_CONFIRMED_SAST, detail="security agent confirmed static finding", ref=sid)
         for sid in confirmed
     ]
-    lines = file["content"].splitlines()
+    lines = split_lines(file["content"])
     snippet = "\n".join(lines[line - 1 : (end_line or line)]) if line - 1 < len(lines) else None
     finding = Finding(
         id=f"llm:{short_id(raw.path, line, cwe, raw.title)}",
