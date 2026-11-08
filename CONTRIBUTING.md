@@ -1,6 +1,8 @@
 # Contributing
 
-1. `uv sync --all-extras && pre-commit install --hook-type pre-commit --hook-type commit-msg`
+1. `uv sync --all-extras && pre-commit install --hook-type pre-commit --hook-type commit-msg`; for the whole system
+   on your machine (Docker, offline GitHub simulator) see [docs/local-development.md](docs/local-development.md):
+   `make dev-up` and `make demo CASE=py-sqli-001`.
 2. Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`, `ci:`, `security:`).
 3. Before opening a PR: `make lint typecheck test-unit` (and `make test-integration test-docker` when touching
    persistence, the queue or the sandbox).

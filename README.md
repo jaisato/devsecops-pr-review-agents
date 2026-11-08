@@ -7,6 +7,16 @@ PostgreSQL · Langfuse · Hetzner + Coolify + Terraform.
 
 > 🇪🇸 Resumen en español al final del documento.
 
+## Run it locally
+The whole system runs on your machine with Docker, offline by default (a GitHub simulator instead of a GitHub App,
+static analysis and the sandbox without an LLM key):
+```bash
+make dev-up                    # .env with random dev secrets, images, all services (waits until healthy)
+make demo CASE=py-sqli-001     # opens a simulated pull request and prints the published review
+```
+Then browse the simulated pull request at http://localhost:9000 and the run at http://localhost:8000. Guide, LLM
+options (Gemini, Ollama), real GitHub App and security notes: [docs/local-development.md](docs/local-development.md).
+
 ## The problem
 Pull requests wait days for review, and static analysers cannot reason about business logic, authorisation or race
 conditions, while LLM reviewers hallucinate and are easy to manipulate through the very code they read. Teams in the
@@ -125,9 +135,7 @@ published accuracy and red-team metrics, AI-generated content marking, SBOMs per
 uv sync --all-extras
 make sandbox-images            # tools / python / node sandbox images
 make test                      # unit, graph E2E, Postgres integration, Docker sandbox tests
-cp .env.example .env           # GitHub App credentials, Gemini key, Langfuse keys
-make dev                       # postgres + api + worker + sandbox runner + egress proxy
-npx smee-client --url https://smee.io/<channel> --target http://localhost:8000/webhooks/github
+make dev-up                    # local stack: see docs/local-development.md (real GitHub App, LLM keys: .env)
 ```
 - Register the GitHub App from [github-app/manifest.json](github-app/README.md) (least-privilege permissions).
 - Production: [infra/](infra/) (Terraform + cloud-init for Hetzner, Coolify compose) and [docs/runbooks/](docs/runbooks/).
@@ -162,3 +170,6 @@ Las garantías principales son tres:
 Las métricas de precisión, recall, falsos positivos críticos, coste por PR y tasa de éxito de ataques de red team se
 publican y comparan con dos alternativas: solo SAST y un único prompt. El despliegue usa Hetzner con Coolify y Terraform,
 y la cadena de suministro está protegida con SBOM, firmas Sigstore y procedencia de build (CRA).
+
+Para probarlo en local con Docker, sin GitHub App ni clave de LLM (un simulador de GitHub sustituye a GitHub):
+`make dev-up` y `make demo CASE=py-sqli-001`; la guía está en [docs/local-development.md](docs/local-development.md).

@@ -116,5 +116,6 @@ sequenceDiagram
 | `src/prreview/queue/` | Procrastinate app and tasks, admission control, handlers, inline mode |
 | `src/prreview/api/` | webhook endpoint, dashboard (Jinja2 + HTMX), security headers |
 | `src/prreview/evals/` | benchmark harness, metrics, red-team suite, dataset schemas |
+| `src/prreview/devtools/` | development only: GitHub API + webhook simulator and `prreview demo` ([local-development.md](local-development.md)) |
 | `sandbox_images/` | hardened tool and test images with fixed command templates |
 | `infra/` | Terraform, cloud-init, Coolify and runner compose files |
