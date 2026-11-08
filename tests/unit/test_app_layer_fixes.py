@@ -837,3 +837,14 @@ async def test_tarball_download_stops_reading_once_the_cap_is_exceeded(monkeypat
     unreachable.codeload = refuse  # type: ignore[method-assign]
     with pytest.raises(GitHubError, match="connection refused"):
         await unreachable.gateway().download_tarball("acme", "shop", "abc123")
+
+
+def test_app_clients_route_archive_downloads_through_the_given_transport(settings, monkeypatch):
+    from prreview.github.githubkit_gateway import GitHubAppClients
+
+    monkeypatch.setattr(type(settings), "private_key_pem", lambda self: "-----BEGIN PRIVATE KEY-----\nx\n")
+    configured = settings.model_copy(update={"github_app_id": 1})
+    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    gateway = GitHubAppClients(configured, archive_transport=transport).for_installation(7)
+    assert gateway._archive_transport is transport
+    assert GitHubAppClients(configured).for_installation(7)._archive_transport is None

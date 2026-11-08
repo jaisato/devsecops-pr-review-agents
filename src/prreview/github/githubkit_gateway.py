@@ -143,7 +143,9 @@ class GitHubKitGateway:
 class GitHubAppClients:
     """Creates installation-scoped gateways; githubkit caches and refreshes the tokens."""
 
-    def __init__(self, settings: Settings, **client_kwargs: Any) -> None:
+    def __init__(
+        self, settings: Settings, *, archive_transport: httpx.AsyncBaseTransport | None = None, **client_kwargs: Any
+    ) -> None:
         pem = settings.private_key_pem()
         if settings.github_app_id is None or pem is None:
             raise GitHubError("GitHub App id and private key must be configured")
@@ -151,6 +153,7 @@ class GitHubAppClients:
         self._app_id = settings.github_app_id
         self._pem = pem
         self._client_kwargs = client_kwargs
+        self._archive_transport = archive_transport
         self._cache: dict[int, GitHubKitGateway] = {}
 
     def for_installation(self, installation_id: int) -> GitHubKitGateway:
@@ -163,6 +166,6 @@ class GitHubAppClients:
                 user_agent=f"{self.settings.github_app_slug}/0.1",
                 **self._client_kwargs,
             )
-            gateway = GitHubKitGateway(client)
+            gateway = GitHubKitGateway(client, archive_transport=self._archive_transport)
             self._cache[installation_id] = gateway
         return gateway
