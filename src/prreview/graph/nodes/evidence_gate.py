@@ -10,6 +10,8 @@ Policy (documented in docs/adr/0009-evidence-gated-severity.md):
 * LLM-only findings need confidence >= 0.35 to be reported; HIGH needs >= 0.6.
 * Static findings judged false positive by the agent are dropped unless the rule is
   high-confidence, in which case they are kept one level lower for human verification.
+* REQUEST_CHANGES is proposed only for findings at or above the repository threshold that have
+  deterministic evidence and are not marked "needs verification".
 """
 
 from __future__ import annotations
@@ -233,12 +235,19 @@ def gate_severity(finding: Finding) -> Finding | None:
     return finding.model_copy(update=updates) if updates else finding
 
 
+def blocks_merge(finding: Finding, threshold: Severity) -> bool:
+    """Only undisputed deterministic evidence may back a REQUEST_CHANGES review."""
+    return (
+        finding.severity.at_least(threshold) and finding.has_deterministic_evidence and not finding.needs_verification
+    )
+
+
 def decide(findings: list[Finding], config: RepoConfig) -> ReviewDecision:
     counts = {s.value: sum(1 for f in findings if f.severity is s) for s in Severity}
     has_critical = counts["critical"] > 0
     has_high = counts["high"] > 0
     threshold = config.review.request_changes_on
-    request_changes = (threshold in ("critical", "high") and has_critical) or (threshold == "high" and has_high)
+    request_changes = threshold != "never" and any(blocks_merge(f, Severity(threshold)) for f in findings)
     reasons: list[str] = []
     if has_critical:
         conclusion = CheckConclusion.FAILURE

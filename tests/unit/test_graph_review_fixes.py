@@ -14,14 +14,22 @@ from pydantic import SecretStr
 
 from prreview.domain.models import (
     ChangedFile,
+    Evidence,
+    EvidenceKind,
     FileStatus,
+    Finding,
+    FindingSource,
     Language,
+    Location,
+    Severity,
 )
 from prreview.graph.nodes._common import DeadlineLLM
+from prreview.graph.nodes.evidence_gate import apply_evidence_policy, decide
 from prreview.graph.nodes.security_review import convert_finding, file_view, plan_groups
 from prreview.llm.client import CostMeter, LangChainLLM, LLMOutputError, LLMUnavailableError, ScriptedLLM
 from prreview.llm.factory import ProviderNotConfiguredError
 from prreview.llm.schemas import LLMFinding, ReviewSummary
+from prreview.repo_config import RepoConfig, parse_repo_config
 
 # --------------------------------------------------------------------------- gr1: provider errors
 
@@ -216,3 +224,56 @@ def test_suggestion_is_dropped_when_the_finding_is_moved_to_another_line():
     assert moved.suggestion is None and moved.location.end_line is None
     kept, _ = convert_finding(_raw(line=10, end_line=11), files, {})
     assert kept is not None and kept.suggestion == "    safe()" and kept.location.end_line == 11
+
+
+# --------------------------------------------------------------------------- gr6: REQUEST_CHANGES
+
+
+def _finding(**kw: object) -> Finding:
+    fields: dict[str, object] = {
+        "id": "llm:1",
+        "source": FindingSource.LLM,
+        "tool": "security-agent",
+        "title": "SQL injection",
+        "description": "d",
+        "severity": Severity.CRITICAL,
+        "confidence": 0.7,
+        "cwe": ["CWE-89"],
+        "location": Location(path="a.py", start_line=5),
+        "fingerprint": "fp",
+    }
+    fields.update(kw)
+    return Finding.model_validate(fields)
+
+
+def test_llm_only_critical_downgraded_to_high_does_not_request_changes():
+    final, decision = apply_evidence_policy(
+        static=[],
+        llm=[_finding()],
+        static_verdicts={},
+        hypotheses=[],
+        tests=[],
+        test_verdicts={},
+        base_results={},
+        suppressed_fingerprints=set(),
+        config=parse_repo_config("review:\n  request_changes_on: high\n"),
+    )
+    assert final[0].severity is Severity.HIGH and final[0].needs_verification
+    assert decision.event.value == "COMMENT" and not decision.needs_approval
+
+
+def test_disputed_deterministic_finding_does_not_request_changes():
+    secret = _finding(
+        id="sast:gitleaks:1",
+        source=FindingSource.SECRETS,
+        tool="gitleaks",
+        cwe=["CWE-798"],
+        evidence=[Evidence(kind=EvidenceKind.SECRET_VERIFIED, detail="github-pat")],
+        needs_verification=True,
+    )
+    decision = decide([secret], RepoConfig())
+    # Still critical (failing check, human approval), but not a blocking review until someone verifies it.
+    assert decision.event.value == "COMMENT"
+    assert decision.conclusion.value == "failure" and decision.needs_approval
+    undisputed = decide([secret.model_copy(update={"needs_verification": False})], RepoConfig())
+    assert undisputed.event.value == "REQUEST_CHANGES"
