@@ -42,6 +42,14 @@
   only in the sandbox for the duration of a job.
 - Sub-processors: LLM provider (Gemini API, or Vertex AI in `europe-west4` for EU residency), Langfuse Cloud (EU),
   Hetzner (EU). Paid API tiers are used so prompts are not used for model training.
-- Retention: review runs and findings 12 months; audit log 24 months then exported and archived; Langfuse per plan
-  retention. Public trace links only for public repositories.
+- Retention, enforced by a daily worker job (`prreview purge --dry-run` previews it; periods are
+  `PRREVIEW_RETENTION_*` settings): review runs and findings 12 months; webhook delivery ids, finished queue jobs
+  (which hold commenters' logins and command text) and records of uninstalled installations 30 days; LangGraph
+  checkpoints (file contents) deleted when a run ends or fails, and runs awaiting approval expire after 14 days;
+  backups 35 days; GlitchTip 30 days; Langfuse per project retention. The audit log stays 24 months in the database:
+  the application cannot delete it, the job reports entries past the period and an operator exports, anchors and
+  removes them with the owner role (`docs/runbooks/audit-anchoring.md`).
+- Public trace links only for public repositories; when a repository is made private (`repository.privatized`
+  webhook) its runs leave the public dashboard at once and the ids of already published traces are written to the
+  audit log so the operator can unpublish them (the Langfuse SDK cannot).
 - Data subject requests and contact: see `PRIVACY.md`.

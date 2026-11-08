@@ -18,7 +18,24 @@ No data is sold. Secrets detected in code are redacted before they leave the san
 - GitHub (Microsoft) - the platform the app runs on.
 
 ## Retention
-Review runs and findings: 12 months. Audit log: 24 months, then archived. Sandbox volumes: deleted at the end of each job.
+A daily job in the worker deletes data when its period ends; operators can preview it with `prreview purge --dry-run`
+(periods are configurable with the `PRREVIEW_RETENTION_*` and `PRREVIEW_APPROVAL_TTL_DAYS` settings; the defaults
+are listed here).
+
+| Data | Kept for |
+|---|---|
+| Review runs and their findings (repository, PR number, commit SHAs, finding titles and locations, LLM cost) | 12 months |
+| Copies of the changed files kept while a review runs (LangGraph checkpoints) | until the review ends (also when it fails); a review waiting for a maintainer's approval expires after 14 days and its copies are deleted |
+| Webhook delivery ids (de-duplication) | 30 days |
+| Finished queue jobs (their arguments include commenters' logins and `/ai-review` comment text) | 30 days |
+| Installation records (account login) after the app is uninstalled | 30 days |
+| Audit log (decisions with the logins of the maintainers who made them) | 24 months in the database. The application can only append to it; after 24 months the operator exports the entries to encrypted, access-restricted archive storage and deletes them from the database ([procedure](docs/runbooks/audit-anchoring.md#archival-after-the-retention-period)); archives are deleted by the storage's lifecycle rule. |
+| Suppressed findings (`/ai-review dismiss`, with the maintainer's login) | until a maintainer asks for their removal |
+| Repository archives in the sandbox | deleted at the end of each job |
+| Database backups | 35 days, so deleted data also leaves the backups within 35 days |
+| Error reports (self-hosted GlitchTip; no source code, request bodies, local variables or job arguments) | 30 days |
+| Agent traces (Langfuse) | the retention configured for the Langfuse project |
+
 Uninstalling the app stops all processing; ask for deletion of stored runs through the contact above.
 
 ## Your rights

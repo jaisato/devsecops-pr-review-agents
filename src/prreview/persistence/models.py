@@ -45,6 +45,7 @@ class Repository(Base):
 
 class WebhookDelivery(Base):
     __tablename__ = "webhook_deliveries"
+    __table_args__ = (Index("ix_webhook_deliveries_received", "received_at"),)
 
     delivery_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     event: Mapped[str] = mapped_column(String(50))
@@ -59,6 +60,7 @@ class ReviewRun(Base):
         Index("ix_review_runs_repo_pr", "repo_id", "pr_number"),
         Index("ix_review_runs_installation_created", "installation_id", "created_at"),
         Index("ix_review_runs_created", "created_at"),
+        Index("ix_review_runs_status_updated", "status", "updated_at"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)

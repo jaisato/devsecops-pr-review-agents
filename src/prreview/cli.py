@@ -195,6 +195,35 @@ def _audit_anchor(args: argparse.Namespace) -> int:
     return asyncio.run(run())
 
 
+def _purge(args: argparse.Namespace) -> int:
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+    from prreview.persistence.db import make_engine, make_session_factory
+    from prreview.queue.app import build_app
+    from prreview.queue.maintenance import purge_expired_data
+
+    settings = get_settings()
+
+    async def run() -> int:
+        engine = make_engine(settings)
+        queue_app = build_app(settings)
+        try:
+            async with queue_app.open_async(), AsyncPostgresSaver.from_conn_string(settings.database_url) as saver:
+                report = await purge_expired_data(
+                    settings,
+                    make_session_factory(engine),
+                    checkpointer=saver,
+                    jobs=queue_app.job_manager,
+                    dry_run=args.dry_run,
+                )
+        finally:
+            await engine.dispose()
+        print(json.dumps(report))
+        return 0
+
+    return asyncio.run(run())
+
+
 def _eval(args: argparse.Namespace) -> int:
     from prreview.evals.harness import main as eval_main
 
@@ -248,6 +277,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--from-anchor", help="anchor of the newest archived entry (after audit log archival)")
     p.add_argument("--output", type=Path, default=None, help="also write the anchor to this file")
     p.set_defaults(func=_audit_anchor)
+
+    p = sub.add_parser("purge", help="delete personal data past its retention period (PRIVACY.md)")
+    p.add_argument("--dry-run", action="store_true", help="only count what would be deleted")
+    p.set_defaults(func=_purge)
 
     p = sub.add_parser("eval", help="run the offline benchmark")
     p.add_argument("--dataset", type=Path, default=Path("evals/datasets/handcrafted"))

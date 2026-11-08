@@ -123,6 +123,11 @@ class Settings(BaseSettings):
     # A job whose worker has not sent a heartbeat for this long is treated as lost (SIGKILL, OOM, host crash).
     stalled_job_after_s: float = Field(default=600.0, ge=60)
     approval_ttl_days: int = Field(default=14, ge=1)
+    retention_runs_days: int = Field(default=365, ge=1)
+    retention_deliveries_days: int = Field(default=30, ge=1)
+    retention_jobs_days: int = Field(default=30, ge=1)
+    retention_uninstalled_days: int = Field(default=30, ge=1)
+    retention_audit_days: int = Field(default=730, ge=1)
     # Signs exported audit-chain anchors; keep it out of the database and ideally out of the api/worker env.
     audit_anchor_key: SecretStr | None = None
 

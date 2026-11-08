@@ -1,6 +1,7 @@
-"""Periodic maintenance: recover lost jobs and expire stale approvals.
+"""Periodic maintenance: recover lost jobs, expire stale approvals and enforce data retention.
 
-Plain async functions (testable without a worker) scheduled by ``prreview.queue.tasks``.
+Plain async functions (testable without a worker); ``prreview.queue.tasks`` schedules them and the
+``prreview purge`` command runs the retention purge on demand.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from datetime import timedelta
 from typing import Any, Protocol
 
 from procrastinate.jobs import Job, Status
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from prreview.config import Settings
@@ -23,6 +25,7 @@ from prreview.queue.handlers import delete_checkpoints
 log = get_logger(__name__)
 
 REVIEW_TASKS = frozenset({"review_pull_request", "resume_pull_request_review"})
+FINISHED_JOB_STATUSES = ("succeeded", "failed", "cancelled", "aborted")
 LOST_SUMMARY = (
     "The worker running this review stopped unexpectedly (for example it ran out of memory); no results were "
     "published. Re-run this check or comment `/ai-review rerun` to review the pull request again."
@@ -41,6 +44,15 @@ class JobManager(Protocol):
     ) -> Iterable[Job]: ...
 
     async def finish_job_by_id_async(self, job_id: int, status: Status, delete_job: bool) -> None: ...
+
+    async def delete_old_jobs(
+        self,
+        nb_hours: int,
+        queue: str | None = None,
+        include_failed: bool | None = False,
+        include_cancelled: bool | None = False,
+        include_aborted: bool | None = False,
+    ) -> None: ...
 
 
 async def close_run(
@@ -150,3 +162,70 @@ async def expire_stale_approvals(
             audit_event="approval_expired",
         )
     return len(runs)
+
+
+async def _count_old_jobs(session: AsyncSession, hours: int) -> int:
+    """Mirror of Procrastinate's ``delete_old_jobs`` selection, for dry runs."""
+    query = text(
+        "SELECT count(*) FROM ("
+        " SELECT DISTINCT ON (job.id) job.status, event.at AS latest_at"
+        " FROM procrastinate_jobs job JOIN procrastinate_events event ON job.id = event.job_id"
+        " ORDER BY job.id, event.at DESC"
+        ") AS finished"
+        " WHERE finished.status::text = ANY(:statuses) AND finished.latest_at < now() - make_interval(hours => :hours)"
+    )
+    return int(await session.scalar(query, {"statuses": list(FINISHED_JOB_STATUSES), "hours": hours}) or 0)
+
+
+async def purge_expired_data(
+    settings: Settings,
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    checkpointer: Any,
+    jobs: JobManager | None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Delete personal data past its retention period (``PRIVACY.md``); ``dry_run`` only counts."""
+    now = utcnow()
+    jobs_hours = settings.retention_jobs_days * 24
+    report: dict[str, Any] = {"dry_run": dry_run}
+    async with sessions.begin() as session:
+        run_ids, report["findings"] = await repo.purge_runs(
+            session, now - timedelta(days=settings.retention_runs_days), dry_run=dry_run
+        )
+        report["runs"] = len(run_ids)
+        report["webhook_deliveries"] = await repo.purge_webhook_deliveries(
+            session, now - timedelta(days=settings.retention_deliveries_days), dry_run=dry_run
+        )
+        report["uninstalled_installations"] = await repo.purge_uninstalled_installations(
+            session, now - timedelta(days=settings.retention_uninstalled_days), dry_run=dry_run
+        )
+        report["audit_entries_due_for_archival"] = await repo.count_audit_entries_before(
+            session, now - timedelta(days=settings.retention_audit_days)
+        )
+    async with sessions() as session:
+        try:
+            threads = sorted(set(run_ids) | set(await repo.finished_checkpoint_threads(session)))
+        except Exception as exc:  # LangGraph tables missing (checkpointer never set up)
+            log.warning("checkpoint_scan_failed", error=str(exc)[:200])
+            threads = sorted(set(run_ids))
+        report["checkpoint_threads"] = len(threads)
+        try:
+            report["queue_jobs"] = await _count_old_jobs(session, jobs_hours)
+        except Exception as exc:  # Procrastinate schema missing
+            log.warning("queue_job_count_failed", error=str(exc)[:200])
+            report["queue_jobs"] = 0
+    if dry_run:
+        return report
+    for thread_id in threads:
+        await delete_checkpoints(checkpointer, thread_id)
+    if jobs is not None and report["queue_jobs"]:
+        try:
+            # Finished jobs keep their arguments (comment bodies, logins) forever unless deleted.
+            await jobs.delete_old_jobs(
+                nb_hours=jobs_hours, include_failed=True, include_cancelled=True, include_aborted=True
+            )
+        except Exception as exc:
+            log.warning("queue_job_purge_failed", error=str(exc)[:200])
+            report["queue_jobs"] = 0
+    return report

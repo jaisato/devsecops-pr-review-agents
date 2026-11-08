@@ -93,3 +93,20 @@ async def expire_stale_approvals(timestamp: int) -> None:
     res = await get_resources()
     expired = await maintenance.expire_stale_approvals(res.settings, res.sessions, res.github, res.graph.checkpointer)
     log.info("stale_approvals_expired", runs=expired)
+
+
+@app.periodic(cron="23 3 * * *", periodic_id="purge-expired-data")
+@app.task(
+    name="purge_expired_data",
+    queue=MAINTENANCE_QUEUE,
+    lock="maintenance-retention",
+    queueing_lock="maintenance-retention",
+    retry=False,
+    pass_context=True,
+)
+async def purge_expired_data(context: JobContext, timestamp: int) -> None:
+    res = await get_resources()
+    report = await maintenance.purge_expired_data(
+        res.settings, res.sessions, checkpointer=res.graph.checkpointer, jobs=context.app.job_manager
+    )
+    log.info("retention_purge", **report)
