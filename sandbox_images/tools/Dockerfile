@@ -1,5 +1,5 @@
 # Static analysis tools image. Runs with --network none, read-only rootfs, non-root, gVisor.
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 ARG OPENGREP_VERSION=v1.33.1
 ARG OPENGREP_SHA256=46e8133cc490f9f50518061590ce2f6be5a08afaeda034471c0ceda4b3899808
