@@ -52,6 +52,7 @@ services:
     command: ["runner"]
     environment:
       PRREVIEW_SANDBOX_SHARED_SECRET: ${PRREVIEW_SANDBOX_SHARED_SECRET:-change-me-too}
+      PRREVIEW_ENVIRONMENT: dev
       PRREVIEW_RUNNER_ALLOW_RUNC: "true"
       PRREVIEW_RUNNER_IMAGE_TOOLS: prreview/sandbox-tools:dev
       PRREVIEW_RUNNER_IMAGE_PYTHON: prreview/sandbox-python:dev

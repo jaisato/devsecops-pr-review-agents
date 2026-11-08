@@ -5,15 +5,16 @@ from __future__ import annotations
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from prreview.config import DEV_ENVIRONMENTS, InsecureConfigurationError, _published, _secret_advice
+
 
 class RunnerSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="PRREVIEW_RUNNER_", env_file=".env", extra="ignore", populate_by_name=True
     )
 
-    shared_secret: SecretStr = Field(
-        default=SecretStr("dev-sandbox-secret"), validation_alias="PRREVIEW_SANDBOX_SHARED_SECRET"
-    )
+    shared_secret: SecretStr = Field(default=SecretStr(""), validation_alias="PRREVIEW_SANDBOX_SHARED_SECRET")
+    environment: str = Field(default="prod", validation_alias="PRREVIEW_ENVIRONMENT")
     runtime: str = "runsc"
     allow_runc: bool = False
     image_tools: str = "ghcr.io/jaisato/devsecops-pr-review-agents/sandbox-tools:latest"
@@ -38,3 +39,14 @@ class RunnerSettings(BaseSettings):
     workspace_inodes: int = Field(default=250_000, ge=1_000)
     # A request waits at most this long for a free slot, then gets 503 + Retry-After (the client retries).
     queue_timeout_s: float = Field(default=30.0, ge=0)
+
+    def require_strong_secret(self) -> None:
+        """Refuse to serve jobs with an empty or published shared secret outside dev/test."""
+        if self.environment in DEV_ENVIRONMENTS:
+            return
+        if not self.shared_secret.get_secret_value().strip():
+            raise InsecureConfigurationError(_secret_advice(["sandbox_shared_secret"], "not set"))
+        if _published(self.shared_secret):
+            raise InsecureConfigurationError(
+                _secret_advice(["sandbox_shared_secret"], "publicly known development value")
+            )

@@ -149,3 +149,14 @@ def test_cli_parser_exposes_operational_commands():
     assert parser.parse_args(["worker", "--concurrency", "4"]).concurrency == 4
     with pytest.raises(SystemExit):
         parser.parse_args(["kill-switch", "maybe"])
+
+
+@pytest.mark.parametrize("secret", ["", "  ", "dev-sandbox-secret", "change-me-too"])
+def test_runner_refuses_empty_or_published_secrets_outside_dev(secret):
+    from prreview.config import InsecureConfigurationError
+
+    settings = RunnerSettings(_env_file=None, shared_secret=SecretStr(secret), environment="prod")  # type: ignore[call-arg]
+    with pytest.raises(InsecureConfigurationError, match="PRREVIEW_SANDBOX_SHARED_SECRET"):
+        settings.require_strong_secret()
+    RunnerSettings(_env_file=None, shared_secret=SecretStr(secret), environment="dev").require_strong_secret()  # type: ignore[call-arg]
+    RunnerSettings(_env_file=None, shared_secret=SecretStr("a" * 64), environment="prod").require_strong_secret()  # type: ignore[call-arg]

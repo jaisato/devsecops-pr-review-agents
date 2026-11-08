@@ -68,8 +68,11 @@ def _runner(args: argparse.Namespace) -> int:
     import uvicorn
 
     from prreview.sandbox.runner.app import create_runner_app
+    from prreview.sandbox.runner.config import RunnerSettings
 
-    uvicorn.run(create_runner_app(), host=args.host, port=args.port, access_log=False)
+    settings = RunnerSettings()
+    settings.require_strong_secret()
+    uvicorn.run(create_runner_app(settings), host=args.host, port=args.port, access_log=False)
     return 0
 
 
