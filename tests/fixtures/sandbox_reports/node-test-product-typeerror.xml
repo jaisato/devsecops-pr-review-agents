@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="product typeerror inside assert" time="0.000429" classname="test" failure="Cannot read properties of undefined (reading 'name')">
+		<failure type="testCodeFailure" message="Cannot read properties of undefined (reading 'name')">
+[Error [ERR_TEST_FAILURE]: Cannot read properties of undefined (reading 'name')] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: TypeError: Cannot read properties of undefined (reading 'name')
+      at exports.getUser (/work/src/lib/user.js:2:63)
+      at TestContext.&lt;anonymous> (/work/src/lib/__ai_tests__/b.ai.test.js:4:62)
+      at Test.runInAsyncScope (node:async_hooks:214:14)
+      at Test.run (node:internal/test_runner/test:1047:25)
+      at Test.start (node:internal/test_runner/test:944:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)
+}
+		</failure>
+	</testcase>
+	<!-- tests 1 -->
+	<!-- suites 0 -->
+	<!-- pass 0 -->
+	<!-- fail 1 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 37.376602 -->
+</testsuites>

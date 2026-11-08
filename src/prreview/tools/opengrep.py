@@ -19,11 +19,13 @@ _SEVERITY = {
 
 
 def parse_opengrep(output: str) -> list[Finding]:
-    if not output.strip():
-        return []
+    """Raises ValueError or TypeError on an empty or malformed report: it is never a clean scan."""
     data = json.loads(output)
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        raise TypeError("opengrep report without a results list")
     findings: list[Finding] = []
-    for item in data.get("results", []):
+    for item in results:
         extra = item.get("extra", {})
         meta = extra.get("metadata", {}) or {}
         if meta.get("category") not in (None, "security"):

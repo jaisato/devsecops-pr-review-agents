@@ -1,4 +1,10 @@
-from prreview.sandbox.client import HttpSandboxClient, SandboxClient, SandboxError
+from prreview.sandbox.client import (
+    HttpSandboxClient,
+    SandboxBusyError,
+    SandboxClient,
+    SandboxError,
+    SandboxTimeoutError,
+)
 from prreview.sandbox.protocol import (
     JobRequest,
     JobResponse,
@@ -11,8 +17,10 @@ __all__ = [
     "HttpSandboxClient",
     "JobRequest",
     "JobResponse",
+    "SandboxBusyError",
     "SandboxClient",
     "SandboxError",
+    "SandboxTimeoutError",
     "StaticScanSpec",
     "TestRunSpec",
     "ToolOutput",

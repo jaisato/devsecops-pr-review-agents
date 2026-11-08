@@ -9,9 +9,18 @@ import pytest
 from prreview.github.commands import parse_command
 from prreview.github.fake import make_tarball
 from prreview.github.webhook_security import sign, verify_signature
-from prreview.sandbox.protocol import sign_request, verify_request
+from prreview.sandbox.protocol import (
+    StaticScanSpec,
+    TestRunSpec,
+    ToolOutput,
+    complete_static_outputs,
+    job_budget_s,
+    line_ranges,
+    sign_request,
+    verify_request,
+)
 from prreview.sandbox.runner.app import ReplayCache
-from prreview.sandbox.runner.archive import ArchiveError, read_regular_file, repack, safe_relpath
+from prreview.sandbox.runner.archive import ArchiveError, make_tar, read_regular_file, repack, safe_relpath
 from prreview.sandbox.runner.reports import (
     failure_kind,
     istanbul_changed_line_coverage,
@@ -77,6 +86,30 @@ def test_repack_rejects_traversal_and_overwrites_and_bombs():
         repack(
             make_tarball({"big.py": "x" * 2000}), uid=1, max_archive_bytes=10**7, max_extracted_bytes=1000, max_files=10
         )
+
+
+def test_static_scan_protocol_helpers():
+    assert line_ranges([7, 1, 2, 3, 3, 9, 8]) == [(1, 3), (7, 9)] and line_ranges([]) == []
+    assert job_budget_s(StaticScanSpec(timeout_s=120)) == 120
+    spec = TestRunSpec(ecosystem="python", framework="pytest", install_timeout_s=300, test_timeout_s=60)
+    assert job_budget_s(spec) == 360 and job_budget_s(spec.model_copy(update={"install": False})) == 60
+    scan = StaticScanSpec(tools=["bandit", "gitleaks", "osv"])
+    completed = complete_static_outputs(scan, {"bandit": ToolOutput(exit_code=0, stdout='{"results": []}')})
+    assert set(completed) == {"bandit", "gitleaks"}
+    assert completed["gitleaks"].error == "no result returned by the sandbox runner"
+    # Old runners/workers ignore the new optional fields (rolling deploys).
+    assert StaticScanSpec.model_validate({"paths": ["a.py"]}).secret_paths is None
+    assert ToolOutput.model_validate({"exit_code": 0}).warnings == []
+
+
+def test_make_tar_writes_inputs_owned_by_the_sandbox_user():
+    data = make_tar({"in/static_scan.json": b"{}"}, uid=10001)
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        members = {m.name: m for m in tar.getmembers()}
+    assert set(members) == {"in", "in/static_scan.json"}
+    assert members["in"].isdir() and members["in/static_scan.json"].uid == 10001
+    with pytest.raises(ArchiveError):
+        make_tar({"../escape": b"x"}, uid=1)
 
 
 def test_read_regular_file_ignores_symlinks():

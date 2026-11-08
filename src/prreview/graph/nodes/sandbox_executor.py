@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
+import time
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -21,13 +24,29 @@ from prreview.llm.client import LLMError
 from prreview.llm.prompts import render
 from prreview.llm.schemas import FailureClassificationOutput
 from prreview.logging import get_logger
-from prreview.sandbox.client import SandboxError
+from prreview.sandbox.client import SandboxError, SandboxTimeoutError
 from prreview.sandbox.protocol import TestRunSpec
 
 log = get_logger(__name__)
 
 DETERMINISTIC_TEST_BUGS = {"import", "syntax", "fixture"}
 PRODUCT_BUG_MIN_CONFIDENCE = 0.7
+# Tarball downloads and sandbox runs of one execution of this node share this budget, so the node ends
+# before its LangGraph timeout (graph/builder.py) even when the runner is slow, busy or unreachable; the
+# remainder of that timeout is left for the failure-classification LLM call.
+SANDBOX_BUDGET_S = 1800
+
+
+async def within[T](deadline: float, call: Callable[[], Awaitable[T]]) -> T:
+    """Run a sandbox step before ``deadline`` (monotonic clock) or raise SandboxTimeoutError."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise SandboxTimeoutError("sandbox time budget of this review step exhausted")
+    try:
+        async with asyncio.timeout(remaining):
+            return await call()
+    except TimeoutError as exc:
+        raise SandboxTimeoutError("sandbox time budget of this review step exhausted") from exc
 
 
 def _failure_text(cases: list[Any], run: SandboxRun) -> str:
@@ -231,15 +250,21 @@ async def sandbox_executor(state: ReviewState, runtime: Runtime[ReviewContext]) 
     usage: list[dict[str, Any]] = []
     head_runs: dict[str, SandboxRun] = {}
     tampered: set[str] = set()
+    sandbox = ctx.sandbox
+    deadline = time.monotonic() + SANDBOX_BUDGET_S
     try:
-        archive = await ctx.github.download_tarball(pr.owner, pr.repo, pr.head_sha) if by_ecosystem else b""
+        archive = (
+            await within(deadline, lambda: ctx.github.download_tarball(pr.owner, pr.repo, pr.head_sha))
+            if by_ecosystem
+            else b""
+        )
         for ecosystem, group in by_ecosystem.items():
             framework = frameworks(state)[ecosystem].name
             control_path, control_body = control_test(group, framework)
-            run = await ctx.sandbox.run_tests(
-                installation_id=pr.installation_id,
-                archive=archive,
-                spec=_spec(group, ecosystem, state, "head", extra={control_path: control_body}),
+            spec = _spec(group, ecosystem, state, "head", extra={control_path: control_body})
+            run = await within(
+                deadline,
+                lambda spec=spec: sandbox.run_tests(installation_id=pr.installation_id, archive=archive, spec=spec),
             )
             if run.install_ok and not run.timed_out and not run.error and not control_passed(run, control_path):
                 tampered.add(ecosystem)
@@ -312,12 +337,14 @@ async def sandbox_executor(state: ReviewState, runtime: Runtime[ReviewContext]) 
         for t in candidates:
             base_by_eco[t.language.ecosystem].append(t)
         try:
-            base_archive = await ctx.github.download_tarball(pr.owner, pr.repo, pr.base_sha)
+            base_archive = await within(deadline, lambda: ctx.github.download_tarball(pr.owner, pr.repo, pr.base_sha))
             for ecosystem, group in base_by_eco.items():
-                run = await ctx.sandbox.run_tests(
-                    installation_id=pr.installation_id,
-                    archive=base_archive,
-                    spec=_spec(group, ecosystem, state, "base"),
+                spec = _spec(group, ecosystem, state, "base")
+                run = await within(
+                    deadline,
+                    lambda spec=spec: sandbox.run_tests(
+                        installation_id=pr.installation_id, archive=base_archive, spec=spec
+                    ),
                 )
                 records.append(SandboxRunRecord(iteration=iteration, ecosystem=ecosystem, run=run))
                 for t in group:

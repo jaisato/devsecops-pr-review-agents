@@ -1,8 +1,8 @@
 """Gitleaks report parser.
 
-The sandbox post-processor (``sandbox_images/tools/postprocess_gitleaks.py``) has already
-replaced every secret with a mask and added ``Verified``/``Placeholder`` flags, so secret
-values never leave the sandbox.
+The sandbox scanner driver (``sandbox_images/tools/static_scan.py``) has already replaced
+every secret with a mask and added ``Verified``/``Placeholder`` flags, so secret values never
+leave the sandbox.
 """
 
 from __future__ import annotations
@@ -24,11 +24,12 @@ _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|fixtures?|examples?|sample
 
 
 def parse_gitleaks(output: str) -> list[Finding]:
-    if not output.strip():
-        return []
+    """Raises ValueError or TypeError on an empty or malformed report: it is never a clean scan."""
     data = json.loads(output)
+    if not isinstance(data, list):
+        raise TypeError("gitleaks report is not a list")
     findings: list[Finding] = []
-    for item in data if isinstance(data, list) else []:
+    for item in data:
         rule = str(item.get("RuleID", "generic"))
         path = str(item.get("File", ""))
         placeholder = bool(item.get("Placeholder", False))

@@ -121,3 +121,15 @@ def read_regular_file(tar_bytes: bytes, name: str, max_bytes: int) -> bytes | No
             handle = tar.extractfile(member)
             return handle.read() if handle else None
     return None
+
+
+def make_tar(files: dict[str, bytes], *, uid: int, mode: int = 0o444) -> bytes:
+    """A small archive of trusted job inputs (e.g. ``in/static_scan.json``) owned by the sandbox uid."""
+    out = io.BytesIO()
+    created: set[str] = set()
+    with tarfile.open(fileobj=out, mode="w") as dst:
+        for path, data in files.items():
+            rel = safe_relpath(path)
+            _ensure_parents(dst, rel, created, uid)
+            dst.addfile(_file(rel, len(data), uid, mode), io.BytesIO(data))
+    return out.getvalue()
