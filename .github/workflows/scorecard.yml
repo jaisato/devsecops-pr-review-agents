@@ -1,5 +1,8 @@
 name: scorecard
 
+# OpenSSF Scorecard needs a public repository (or GitHub Advanced Security): publish_results and
+# the code-scanning upload are not available for private repositories on personal plans. Set the
+# repository variable ENABLE_SCORECARD=true once the repository is public (docs/runbooks/deploy.md).
 on:
   branch_protection_rule:
   schedule:
@@ -11,8 +14,12 @@ permissions: read-all
 
 jobs:
   analysis:
+    if: vars.ENABLE_SCORECARD == 'true'
     runs-on: ubuntu-24.04
     permissions:
+      # Job-level permissions replace the workflow-level read-all.
+      contents: read
+      actions: read
       security-events: write
       id-token: write
     steps:
