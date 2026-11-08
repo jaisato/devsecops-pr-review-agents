@@ -102,20 +102,28 @@ def _requirements(content: str) -> set[Dependency]:
     return out
 
 
+def _npm_dependency(installed_as: str, meta: dict) -> Dependency:
+    """The package OSV knows: an alias ("x": "npm:lodash@4.17.20") is installed under its alias name."""
+    version = str(meta["version"])
+    name = str(meta.get("name") or installed_as)
+    if version.startswith("npm:"):
+        name, _, version = version[len("npm:") :].rpartition("@")
+    return Dependency("npm", name, version)
+
+
 def _package_lock(content: str) -> set[Dependency]:
     data = json.loads(content)
     out: set[Dependency] = set()
     for key, meta in (data.get("packages") or {}).items():
         if not key or "version" not in meta:
             continue
-        pkg = key.split("node_modules/")[-1]
-        out.add(Dependency("npm", pkg, str(meta["version"])))
+        out.add(_npm_dependency(key.split("node_modules/")[-1], meta))
     if not out:
 
         def walk(deps: dict) -> None:
             for pkg, meta in deps.items():
                 if "version" in meta:
-                    out.add(Dependency("npm", pkg, str(meta["version"])))
+                    out.add(_npm_dependency(pkg, meta))
                 walk(meta.get("dependencies", {}))
 
         walk(data.get("dependencies", {}))

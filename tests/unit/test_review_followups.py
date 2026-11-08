@@ -153,3 +153,10 @@ async def test_a_base_run_that_timed_out_never_counts_as_passing(settings):
     assert [c.snapshot for c in sandbox.test_calls] == ["head", "base"]
     kinds = {e.kind.value for f in result["final_findings"] for e in f.evidence}
     assert "poc_reproduced" not in kinds, "a timed-out base run is not discriminative evidence"
+
+
+def test_npm_aliases_are_checked_under_the_real_package_name():
+    lock_v3 = json.dumps({"packages": {"": {}, "node_modules/legacy-utils": {"name": "lodash", "version": "4.17.20"}}})
+    assert parse_dependencies("package-lock.json", lock_v3) == {Dependency("npm", "lodash", "4.17.20")}
+    lock_v1 = json.dumps({"dependencies": {"legacy-utils": {"version": "npm:@scope/lodash@4.17.20"}}})
+    assert parse_dependencies("package-lock.json", lock_v1) == {Dependency("npm", "@scope/lodash", "4.17.20")}
