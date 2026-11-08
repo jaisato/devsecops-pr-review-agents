@@ -55,7 +55,10 @@ after 35 days.
    `/infra/coolify/docker-compose.app.yml`. The service route is preferred because Coolify's
    scheduled backups support databases inside services.
 3. **Environment Variables**: fill in every variable from [`app.env.example`](app.env.example) and
-   mark secrets as locked. Generate secrets locally, never in shared terminals:
+   mark secrets as locked. The compose file hands each variable only to the processes that read it:
+   the internet-facing `api` never receives the GitHub App private key or the LLM, Langfuse and
+   sandbox credentials (`worker` only), and `migrate` only gets the database URL and runtime
+   settings. Generate secrets locally, never in shared terminals:
 
    ```bash
    openssl rand -hex 32   # POSTGRES_PASSWORD (also inside PRREVIEW_DATABASE_URL)

@@ -99,6 +99,10 @@ Coolify (locked). Sources:
 | `POSTGRES_PASSWORD`, `PRREVIEW_DATABASE_URL` | `openssl rand -hex 32`, same password in both |
 | `PRREVIEW_SANDBOX_URL` | `terraform output -raw sandbox_url` |
 
+The compose file passes each secret only to the process that uses it: `api` gets the webhook
+secret, `worker` the GitHub App private key and the LLM, Langfuse and sandbox secrets, `migrate`
+only the database URL. A Vertex AI service-account file is mounted into `worker` only.
+
 ## 6. Migrate and first deploy
 
 Deploy the service in Coolify. `migrate` runs first; `api` and `worker` start only if it exits 0.
