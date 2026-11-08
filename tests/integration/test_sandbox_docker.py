@@ -234,6 +234,32 @@ def test_oom_of_the_whole_test_process_is_reported_as_environment(executor):
     assert judge_deterministically(test, run).verdict == "environment"
 
 
+def test_only_the_tests_own_failed_checks_are_assertions(executor):
+    """A crash of the code under test while the PoC's assert is evaluated is not an assertion failure."""
+    files = {
+        "app/__init__.py": "",
+        "app/db.py": (
+            "def get_user(conn, user_id):\n    row = {'id': 1}\n    return row['name']\n\n\n"
+            "def checked(user_id):\n    assert isinstance(user_id, int)\n    return user_id\n"
+        ),
+    }
+    tests = {
+        "tests/ai_generated/test_ai_db_get_user.py": (
+            "from app.db import checked, get_user\n\n\n"
+            "def test_poc_crash():\n    assert get_user(None, '0 OR 1=1') is None\n\n\n"
+            "def test_poc_guard():\n    assert checked('0 OR 1=1') == 0\n\n\n"
+            "def test_poc_check():\n    assert checked(1) == 0\n"
+        )
+    }
+    run = _run_python(executor, files, tests, "kinds-0001").tests
+    assert run is not None
+    assert {c.test_id.split("::")[-1]: (c.outcome.value, c.failure_kind) for c in run.cases} == {
+        "test_poc_crash": ("failed", "other"),
+        "test_poc_guard": ("failed", "other"),
+        "test_poc_check": ("failed", "assertion"),
+    }, run.log_tail
+
+
 def _egress_ready() -> bool:
     probe = subprocess.run(
         ["docker", "network", "inspect", "prreview-sandbox-egress"], capture_output=True, check=False

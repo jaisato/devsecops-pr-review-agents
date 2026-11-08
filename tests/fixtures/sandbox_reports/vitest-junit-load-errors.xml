@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="2" failures="2" errors="0" time="0">
+    <testsuite name="src/__ai_tests__/imp.ai.test.ts" timestamp="2026-11-08T01:23:36.543Z" hostname="a5d988253062" tests="1" failures="1" errors="0" skipped="0" time="0">
+        <testcase classname="src/__ai_tests__/imp.ai.test.ts" name="src/__ai_tests__/imp.ai.test.ts" time="0">
+            <failure message="Cannot find module &apos;../missing&apos; imported from &apos;/work/src/src/__ai_tests__/imp.ai.test.ts&apos;" type="Error">
+Error: Cannot find module &apos;../missing&apos; imported from &apos;/work/src/src/__ai_tests__/imp.ai.test.ts&apos;
+ ❯ src/__ai_tests__/imp.ai.test.ts:2:1
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { code: &apos;ERR_MODULE_NOT_FOUND&apos; }
+Caused by: Error: Failed to load url ../missing (resolved id: ../missing) in /work/src/src/__ai_tests__/imp.ai.test.ts. Does the file exist?
+ ❯ loadAndTransform node_modules/vite/dist/node/chunks/config.js:22907:33
+            </failure>
+        </testcase>
+    </testsuite>
+    <testsuite name="src/__ai_tests__/syn.ai.test.ts" timestamp="2026-11-08T01:23:36.547Z" hostname="a5d988253062" tests="1" failures="1" errors="0" skipped="0" time="0">
+        <testcase classname="src/__ai_tests__/syn.ai.test.ts" name="src/__ai_tests__/syn.ai.test.ts" time="0">
+            <failure message="Transform failed with 1 error:
+/work/src/src/__ai_tests__/syn.ai.test.ts:2:19: ERROR: Unexpected &quot;;&quot;" type="Error">
+Error: Transform failed with 1 error:
+/work/src/src/__ai_tests__/syn.ai.test.ts:2:19: ERROR: Unexpected &quot;;&quot;
+  Plugin: vite:esbuild
+  File: /work/src/src/__ai_tests__/syn.ai.test.ts:2:19
+  
+  Unexpected &quot;;&quot;
+  1  |  import { it } from &apos;vitest&apos;;
+  2  |  it(&apos;bad&apos;, () =&gt; { (; });
+     |                     ^
+  3  |  
+  
+ ❯ failureErrorWithLog node_modules/esbuild/lib/main.js:1752:15
+ ❯ node_modules/esbuild/lib/main.js:1019:50
+ ❯ responseCallbacks.&lt;computed&gt; node_modules/esbuild/lib/main.js:886:9
+ ❯ handleIncomingPacket node_modules/esbuild/lib/main.js:941:12
+ ❯ Socket.readFromStdout node_modules/esbuild/lib/main.js:864:7
+            </failure>
+        </testcase>
+    </testsuite>
+</testsuites>
