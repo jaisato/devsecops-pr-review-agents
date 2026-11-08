@@ -109,6 +109,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Findings go to the job summary and artifact; PR comments would need pull-requests: write.
           GITLEAKS_ENABLE_COMMENTS: "false"
+          # .gitleaks.toml uses [[allowlists]] (gitleaks >= 8.25); same version as the tools image.
+          GITLEAKS_VERSION: "8.30.1"
       - name: OSV-Scanner (dependencies, CRA Annex I)
         run: |
           curl -fsSL -o osv-scanner https://github.com/google/osv-scanner/releases/download/v2.7.0/osv-scanner_linux_amd64
