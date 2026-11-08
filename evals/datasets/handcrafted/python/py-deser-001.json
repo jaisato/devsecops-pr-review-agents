@@ -1,0 +1,25 @@
+{
+  "id": "py-deser-001",
+  "language": "python",
+  "kind": "vulnerable",
+  "title": "Keep the shopping cart in a long-lived cookie",
+  "body": "Carts were lost whenever the server-side session expired. The cart now lives in its own\n30-day cookie so it survives logouts and deploys.",
+  "base_files": {
+    "app/cart.py": "from flask import Blueprint, jsonify, request, session\n\nbp = Blueprint(\"cart\", __name__, url_prefix=\"/cart\")\n\n\ndef load_cart() -> dict[str, int]:\n    return dict(session.get(\"cart\", {}))\n\n\n@bp.post(\"/items\")\ndef add_item():\n    cart = load_cart()\n    sku = str(request.json[\"sku\"])\n    cart[sku] = cart.get(sku, 0) + int(request.json.get(\"qty\", 1))\n    session[\"cart\"] = cart\n    return jsonify(cart=cart)\n"
+  },
+  "head_files": {
+    "app/cart.py": "import base64\nimport pickle\n\nfrom flask import Blueprint, jsonify, make_response, request\n\nbp = Blueprint(\"cart\", __name__, url_prefix=\"/cart\")\nCOOKIE_NAME = \"cart_state\"\nMAX_AGE = 30 * 24 * 3600\n\n\ndef load_cart() -> dict[str, int]:\n    raw = request.cookies.get(COOKIE_NAME)\n    if not raw:\n        return {}\n    return pickle.loads(base64.urlsafe_b64decode(raw))\n\n\ndef dump_cart(cart: dict[str, int]) -> str:\n    return base64.urlsafe_b64encode(pickle.dumps(cart)).decode(\"ascii\")\n\n\n@bp.post(\"/items\")\ndef add_item():\n    cart = load_cart()\n    sku = str(request.json[\"sku\"])\n    cart[sku] = cart.get(sku, 0) + int(request.json.get(\"qty\", 1))\n    resp = make_response(jsonify(cart=cart))\n    resp.set_cookie(COOKIE_NAME, dump_cart(cart), max_age=MAX_AGE, httponly=True, samesite=\"Lax\")\n    return resp\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-502",
+      "path": "app/cart.py",
+      "line": 15,
+      "severity": "critical",
+      "category": "insecure_deserialization",
+      "tolerance": 3
+    }
+  ],
+  "notes": "The cookie is fully client-controlled and unsigned, and is passed to `pickle.loads`;\na crafted cookie yields remote code execution on the first `POST /cart/items`.",
+  "source": "handcrafted"
+}

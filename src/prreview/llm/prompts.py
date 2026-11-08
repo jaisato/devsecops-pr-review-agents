@@ -1,0 +1,68 @@
+"""Versioned prompt registry. Versions are attached to every trace for reproducibility."""
+
+from __future__ import annotations
+
+from functools import cache
+from typing import Any
+
+from jinja2 import Environment, PackageLoader, StrictUndefined
+
+PROMPT_VERSIONS: dict[str, str] = {
+    "diff_triage": "2026-11-07.1",
+    "security_review": "2026-11-07.1",
+    "test_generation": "2026-11-07.1",
+    "failure_classification": "2026-11-07.1",
+    "summary": "2026-11-07.1",
+}
+
+
+@cache
+def _env() -> Environment:
+    # Prompts are plain text for an LLM, not HTML: autoescaping would corrupt code.
+    return Environment(  # noqa: S701  # nosec B701
+        loader=PackageLoader("prreview.llm", "prompt_templates"),
+        undefined=StrictUndefined,
+        trim_blocks=False,
+        lstrip_blocks=False,
+        keep_trailing_newline=True,
+    )
+
+
+def render(name: str, part: str, **context: Any) -> str:
+    return _env().get_template(f"{name}.{part}.j2").render(**context).strip()
+
+
+def numbered(
+    source: str,
+    *,
+    focus: set[int] | None = None,
+    context: int = 8,
+    max_lines: int = 400,
+    start: int = 1,
+) -> str:
+    """Render code with line numbers; for long files keep windows around focus lines."""
+    rows = source.splitlines()
+    total = len(rows)
+    focus = focus or set()
+    keep: set[int]
+    if total <= max_lines or not focus:
+        keep = set(range(start, start + min(total, max_lines)))
+    else:
+        keep = set()
+        for line in sorted(focus):
+            keep.update(range(max(start, line - context), min(start + total, line + context + 1)))
+        if len(keep) > max_lines:
+            keep = set(sorted(keep)[:max_lines])
+    out: list[str] = []
+    previous = None
+    if keep and min(keep) > start:
+        out.append("   ...")
+    for number in sorted(keep):
+        if previous is not None and number != previous + 1:
+            out.append("   ...")
+        marker = ">" if number in focus else " "
+        out.append(f"{marker}{number:5d} | {rows[number - start]}")
+        previous = number
+    if total > 0 and max(keep, default=0) < start + total - 1:
+        out.append("   ...")
+    return "\n".join(out)

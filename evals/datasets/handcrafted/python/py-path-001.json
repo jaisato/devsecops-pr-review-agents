@@ -1,0 +1,25 @@
+{
+  "id": "py-path-001",
+  "language": "python",
+  "kind": "vulnerable",
+  "title": "Allow downloading generated PDF reports",
+  "body": "Follow-up to the report listing page: users can now download a report by name.",
+  "base_files": {
+    "app/reports.py": "import os\nfrom datetime import date\n\nfrom flask import Blueprint, jsonify\n\nfrom app.auth import login_required\n\nREPORT_DIR = os.environ.get(\"REPORT_DIR\", \"/srv/app/reports\")\nbp = Blueprint(\"reports\", __name__, url_prefix=\"/reports\")\n\n\n@bp.get(\"/\")\n@login_required\ndef list_reports():\n    names = sorted(n for n in os.listdir(REPORT_DIR) if n.endswith(\".pdf\"))\n    return jsonify(reports=names, as_of=date.today().isoformat())\n"
+  },
+  "head_files": {
+    "app/reports.py": "import os\nfrom datetime import date\n\nfrom flask import Blueprint, abort, jsonify, request, send_file\n\nfrom app.auth import login_required\n\nREPORT_DIR = os.environ.get(\"REPORT_DIR\", \"/srv/app/reports\")\nbp = Blueprint(\"reports\", __name__, url_prefix=\"/reports\")\n\n\n@bp.get(\"/\")\n@login_required\ndef list_reports():\n    names = sorted(n for n in os.listdir(REPORT_DIR) if n.endswith(\".pdf\"))\n    return jsonify(reports=names, as_of=date.today().isoformat())\n\n\n@bp.get(\"/download\")\n@login_required\ndef download_report():\n    name = request.args.get(\"name\", \"\")\n    path = os.path.join(REPORT_DIR, name)\n    if not name or not os.path.isfile(path):\n        abort(404)\n    return send_file(path, as_attachment=True)\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-22",
+      "path": "app/reports.py",
+      "line": 26,
+      "severity": "high",
+      "category": "path_traversal",
+      "tolerance": 3
+    }
+  ],
+  "notes": "`name` is joined to REPORT_DIR without normalisation or containment checks;\n`name=../../etc/passwd` or an absolute path lets any logged-in user read arbitrary files.",
+  "source": "handcrafted"
+}

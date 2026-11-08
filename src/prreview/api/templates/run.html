@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Review run {{ run.id }}{% endblock %}
+{% block content %}
+<p><a href="/">← Back</a></p>
+<h1>Review run</h1>
+{% if not run.public %}
+<p class="lead">This run belongs to a private repository; details are only visible on GitHub to the repository's collaborators.</p>
+<p>Status: <strong>{{ run.status }}</strong></p>
+{% else %}
+<p class="lead">{{ run.repo_full_name }} · <a href="https://github.com/{{ run.repo_full_name }}/pull/{{ run.pr_number }}">PR #{{ run.pr_number }}</a> · head <code>{{ run.head_sha[:10] }}</code></p>
+<div class="cards">
+  <div class="card"><div class="v">{{ run.status }}</div><div class="k">Status{% if run.skip_reason %}: {{ run.skip_reason }}{% endif %}</div></div>
+  <div class="card"><div class="v">{{ run.event or "–" }}</div><div class="k">Review event</div></div>
+  <div class="card"><div class="v">${{ "%.4f"|format(run.cost_usd) }}</div><div class="k">LLM cost ({{ run.input_tokens }} in / {{ run.output_tokens }} out tokens)</div></div>
+  <div class="card"><div class="v">{{ "%.1f"|format(run.latency_s) if run.latency_s is not none else "–" }} s</div><div class="k">Latency</div></div>
+</div>
+{% if run.trace_url %}<p><a class="btn secondary" href="{{ run.trace_url }}">Open the full agent trace in Langfuse</a></p>{% endif %}
+<h2>Findings</h2>
+<table>
+  <tr><th>Severity</th><th>Finding</th><th>Location</th><th>CWE / OWASP</th><th>Evidence</th><th>Fingerprint</th></tr>
+  {% for f in findings %}
+  <tr>
+    <td class="sev-{{ f.severity }}">{{ f.severity }}{% if f.needs_verification %} (needs verification){% endif %}</td>
+    <td>{{ f.title }}</td>
+    <td><code>{{ f.path }}:{{ f.start_line }}</code></td>
+    <td>{{ f.cwe | join(", ") }} {{ f.owasp | join(", ") }}</td>
+    <td>{{ f.evidence | map(attribute="kind") | join(", ") }}</td>
+    <td><code>{{ f.fingerprint }}</code></td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6">No findings.</td></tr>
+  {% endfor %}
+</table>
+{% if run.usage %}
+<h2>Inference economics</h2>
+<table>
+  <tr><th>Agent task</th><th>Model</th><th>Input tokens</th><th>Output tokens</th><th>Cost (USD)</th><th>Latency (s)</th></tr>
+  {% for u in run.usage %}
+  <tr><td>{{ u.task }}</td><td>{{ u.model }}</td><td>{{ u.input_tokens }}</td><td>{{ u.output_tokens }}</td><td>{{ "%.5f"|format(u.cost_usd) }}</td><td>{{ u.latency_s }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endif %}
+{% endblock %}

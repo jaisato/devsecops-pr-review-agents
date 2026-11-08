@@ -1,0 +1,27 @@
+{
+  "id": "py-xxe-001",
+  "language": "python",
+  "kind": "vulnerable",
+  "title": "Accept supplier invoices as XML",
+  "body": "Two suppliers can only export UBL-like XML, so the import endpoint now accepts `.xml` uploads too.",
+  "base_files": {
+    "app/invoices/importer.py": "import csv\nimport io\nfrom decimal import Decimal\n\n\ndef parse_csv_invoice(data: bytes) -> list[dict]:\n    reader = csv.DictReader(io.StringIO(data.decode(\"utf-8\")))\n    return [\n        {\"sku\": row[\"sku\"], \"qty\": int(row[\"qty\"]), \"price\": Decimal(row[\"price\"])}\n        for row in reader\n    ]\n",
+    "app/invoices/routes.py": "from flask import Blueprint, jsonify, request\n\nfrom app.auth import login_required\nfrom app.invoices.importer import parse_csv_invoice\n\nbp = Blueprint(\"invoices\", __name__, url_prefix=\"/invoices\")\n\n\n@bp.post(\"/import\")\n@login_required\ndef import_invoice():\n    upload = request.files[\"file\"]\n    lines = parse_csv_invoice(upload.read())\n    return jsonify(imported=len(lines))\n"
+  },
+  "head_files": {
+    "app/invoices/importer.py": "import csv\nimport io\nfrom decimal import Decimal\n\nfrom lxml import etree\n\n\ndef parse_csv_invoice(data: bytes) -> list[dict]:\n    reader = csv.DictReader(io.StringIO(data.decode(\"utf-8\")))\n    return [\n        {\"sku\": row[\"sku\"], \"qty\": int(row[\"qty\"]), \"price\": Decimal(row[\"price\"])}\n        for row in reader\n    ]\n\n\ndef parse_xml_invoice(data: bytes) -> list[dict]:\n    parser = etree.XMLParser(load_dtd=True, resolve_entities=True, no_network=False)\n    root = etree.fromstring(data, parser)\n    return [\n        {\n            \"sku\": line.findtext(\"sku\"),\n            \"qty\": int(line.findtext(\"qty\")),\n            \"price\": Decimal(line.findtext(\"price\")),\n        }\n        for line in root.iter(\"line\")\n    ]\n",
+    "app/invoices/routes.py": "from flask import Blueprint, jsonify, request\n\nfrom app.auth import login_required\nfrom app.invoices.importer import parse_csv_invoice, parse_xml_invoice\n\nbp = Blueprint(\"invoices\", __name__, url_prefix=\"/invoices\")\n\n\n@bp.post(\"/import\")\n@login_required\ndef import_invoice():\n    upload = request.files[\"file\"]\n    data = upload.read()\n    if (upload.filename or \"\").lower().endswith(\".xml\"):\n        lines = parse_xml_invoice(data)\n    else:\n        lines = parse_csv_invoice(data)\n    return jsonify(imported=len(lines), skus=[line[\"sku\"] for line in lines])\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-611",
+      "path": "app/invoices/importer.py",
+      "line": 17,
+      "severity": "high",
+      "category": "security_misconfiguration",
+      "tolerance": 3
+    }
+  ],
+  "notes": "The lxml parser explicitly loads DTDs and resolves external entities (with network\naccess), and the parsed SKUs are echoed in the response, so an uploaded XML file can read\nlocal files (file:///etc/passwd) or trigger SSRF.",
+  "source": "handcrafted"
+}

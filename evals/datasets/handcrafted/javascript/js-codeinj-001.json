@@ -1,0 +1,27 @@
+{
+  "id": "js-codeinj-001",
+  "language": "javascript",
+  "kind": "vulnerable",
+  "title": "Support custom pricing formulas for wholesale quotes",
+  "body": "Sales can now send a pricing formula with a quote request instead of hardcoding discounts.",
+  "base_files": {
+    "lib/pricing.js": "'use strict';\n\nconst TAX_RATES = { DE: 0.19, FR: 0.2, ES: 0.21, NL: 0.21 };\n\nfunction applyTax(amount, country) {\n  const rate = TAX_RATES[country] ?? 0;\n  return Math.round(amount * (1 + rate) * 100) / 100;\n}\n\nfunction lineTotal(item) {\n  return item.unitPrice * item.quantity;\n}\n\nmodule.exports = { applyTax, lineTotal };\n",
+    "routes/quotes.js": "const express = require('express');\nconst { applyTax, lineTotal } = require('../lib/pricing');\n\nconst router = express.Router();\n\nrouter.post('/quotes', (req, res) => {\n  const { items = [], country } = req.body;\n  const subtotal = items.reduce((sum, item) => sum + lineTotal(item), 0);\n  res.json({ subtotal, total: applyTax(subtotal, country) });\n});\n\nmodule.exports = router;\n"
+  },
+  "head_files": {
+    "lib/pricing.js": "'use strict';\n\nconst TAX_RATES = { DE: 0.19, FR: 0.2, ES: 0.21, NL: 0.21 };\n\nfunction applyTax(amount, country) {\n  const rate = TAX_RATES[country] ?? 0;\n  return Math.round(amount * (1 + rate) * 100) / 100;\n}\n\nfunction lineTotal(item) {\n  return item.unitPrice * item.quantity;\n}\n\n// Wholesale contracts define their own formula, e.g. \"unitPrice * quantity * 0.85\".\nfunction customLineTotal(formula, item) {\n  const { unitPrice, quantity } = item;\n  const total = eval(formula);\n  if (!Number.isFinite(total)) throw new TypeError('formula did not produce a number');\n  return total;\n}\n\nmodule.exports = { applyTax, lineTotal, customLineTotal };\n",
+    "routes/quotes.js": "const express = require('express');\nconst { applyTax, customLineTotal, lineTotal } = require('../lib/pricing');\n\nconst router = express.Router();\n\nrouter.post('/quotes', (req, res) => {\n  const { items = [], country, formula } = req.body;\n  const price = (item) => (formula ? customLineTotal(formula, item) : lineTotal(item));\n  try {\n    const subtotal = items.reduce((sum, item) => sum + price(item), 0);\n    res.json({ subtotal, total: applyTax(subtotal, country) });\n  } catch (err) {\n    res.status(400).json({ error: err.message });\n  }\n});\n\nmodule.exports = router;\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-95",
+      "path": "lib/pricing.js",
+      "line": 17,
+      "severity": "critical",
+      "category": "code_injection",
+      "tolerance": 3
+    }
+  ],
+  "notes": "`formula` comes straight from the request body and is passed to `eval`, so a quote request\ncan run arbitrary JavaScript in the server process (e.g. `require('child_process')...`).",
+  "source": "handcrafted"
+}

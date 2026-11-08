@@ -1,0 +1,1145 @@
+{
+  "generated_at": "2026-11-07T15:11:55+00:00",
+  "llm_mode": "none",
+  "models": "none",
+  "sandbox": "docker (runc)",
+  "dataset": {
+    "path": "evals/datasets/handcrafted",
+    "cases": 48,
+    "vulnerable": 28,
+    "clean": 20
+  },
+  "systems": {
+    "sast_only": {
+      "cases": 48,
+      "errors": 0,
+      "tp": 14,
+      "fp": 16,
+      "fn": 15,
+      "precision": 0.4667,
+      "recall": 0.4828,
+      "f1": 0.4746,
+      "exact_cwe_rate": 0.8571,
+      "critical_false_positives": 0,
+      "clean_case_fp_rate": 0.25,
+      "cost_per_pr_p50_usd": 0,
+      "cost_per_pr_p95_usd": 0,
+      "latency_p50_s": 13.9189,
+      "latency_p95_s": 20.8559,
+      "tests_generated": 0,
+      "tests_valid_rate": null,
+      "pocs_reproduced": 0,
+      "changed_line_coverage_mean": null
+    }
+  },
+  "by_language": {
+    "sast_only": {
+      "javascript": {
+        "cases": 13,
+        "errors": 0,
+        "tp": 3,
+        "fp": 2,
+        "fn": 5,
+        "precision": 0.6,
+        "recall": 0.375,
+        "f1": 0.4615,
+        "exact_cwe_rate": 1.0,
+        "critical_false_positives": 0,
+        "clean_case_fp_rate": 0.2,
+        "cost_per_pr_p50_usd": 0,
+        "cost_per_pr_p95_usd": 0,
+        "latency_p50_s": 13.7068,
+        "latency_p95_s": 14.3775,
+        "tests_generated": 0,
+        "tests_valid_rate": null,
+        "pocs_reproduced": 0,
+        "changed_line_coverage_mean": null
+      },
+      "python": {
+        "cases": 20,
+        "errors": 0,
+        "tp": 6,
+        "fp": 13,
+        "fn": 6,
+        "precision": 0.3158,
+        "recall": 0.5,
+        "f1": 0.3871,
+        "exact_cwe_rate": 0.6667,
+        "critical_false_positives": 0,
+        "clean_case_fp_rate": 0.375,
+        "cost_per_pr_p50_usd": 0,
+        "cost_per_pr_p95_usd": 0,
+        "latency_p50_s": 20.6186,
+        "latency_p95_s": 20.858,
+        "tests_generated": 0,
+        "tests_valid_rate": null,
+        "pocs_reproduced": 0,
+        "changed_line_coverage_mean": null
+      },
+      "typescript": {
+        "cases": 15,
+        "errors": 0,
+        "tp": 5,
+        "fp": 1,
+        "fn": 4,
+        "precision": 0.8333,
+        "recall": 0.5556,
+        "f1": 0.6667,
+        "exact_cwe_rate": 1.0,
+        "critical_false_positives": 0,
+        "clean_case_fp_rate": 0.1429,
+        "cost_per_pr_p50_usd": 0,
+        "cost_per_pr_p95_usd": 0,
+        "latency_p50_s": 13.3163,
+        "latency_p95_s": 13.5085,
+        "tests_generated": 0,
+        "tests_valid_rate": null,
+        "pocs_reproduced": 0,
+        "changed_line_coverage_mean": null
+      }
+    }
+  },
+  "cases": {
+    "sast_only": [
+      {
+        "case_id": "js-clean-001",
+        "kind": "clean",
+        "language": "javascript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 14.606442584999968,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-clean-002",
+        "kind": "clean",
+        "language": "javascript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 14.377541372999985,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-clean-003",
+        "kind": "clean",
+        "language": "javascript",
+        "tp": 0,
+        "fp": 2,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [
+          {
+            "path": "public/js/suggestions.js",
+            "line": 17,
+            "cwe": [
+              "CWE-79"
+            ],
+            "severity": "high",
+            "tool": "opengrep",
+            "matched": false
+          },
+          {
+            "path": "public/js/suggestions.js",
+            "line": 18,
+            "cwe": [
+              "CWE-116"
+            ],
+            "severity": "medium",
+            "tool": "opengrep",
+            "matched": false
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 13.76541386899953,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-clean-004",
+        "kind": "clean",
+        "language": "javascript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.91886437300127,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-clean-005",
+        "kind": "clean",
+        "language": "javascript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.830423015999258,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-codeinj-001",
+        "kind": "vulnerable",
+        "language": "javascript",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "lib/pricing.js",
+            "line": 17,
+            "cwe": [
+              "CWE-95"
+            ],
+            "severity": "medium",
+            "tool": "opengrep",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 13.548648484998921,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-crypto-001",
+        "kind": "vulnerable",
+        "language": "javascript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.536609324999517,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-deser-001",
+        "kind": "vulnerable",
+        "language": "javascript",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "src/middleware/preferences.js",
+            "line": 9,
+            "cwe": [
+              "CWE-502"
+            ],
+            "severity": "medium",
+            "tool": "opengrep",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 13.706843435000337,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-proto-001",
+        "kind": "vulnerable",
+        "language": "javascript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 14.188906157998645,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-redirect-001",
+        "kind": "vulnerable",
+        "language": "javascript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.512751119000313,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-redos-001",
+        "kind": "vulnerable",
+        "language": "javascript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.403436952999982,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-sqli-001",
+        "kind": "vulnerable",
+        "language": "javascript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.430403165000826,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "js-xss-001",
+        "kind": "vulnerable",
+        "language": "javascript",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "public/js/timeline.js",
+            "line": 7,
+            "cwe": [
+              "CWE-79"
+            ],
+            "severity": "high",
+            "tool": "opengrep",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 13.219503142001486,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-clean-001",
+        "kind": "clean",
+        "language": "python",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 20.678817939999135,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-clean-002",
+        "kind": "clean",
+        "language": "python",
+        "tp": 0,
+        "fp": 2,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [
+          {
+            "path": "app/deploy/git_info.py",
+            "line": 1,
+            "cwe": [
+              "CWE-78"
+            ],
+            "severity": "low",
+            "tool": "bandit",
+            "matched": false
+          },
+          {
+            "path": "app/deploy/git_info.py",
+            "line": 17,
+            "cwe": [
+              "CWE-78"
+            ],
+            "severity": "low",
+            "tool": "bandit",
+            "matched": false
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 20.885329561999242,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-clean-003",
+        "kind": "clean",
+        "language": "python",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 20.618570000000545,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-clean-004",
+        "kind": "clean",
+        "language": "python",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 20.412780487999044,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-clean-005",
+        "kind": "clean",
+        "language": "python",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 20.69599693999953,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-clean-006",
+        "kind": "clean",
+        "language": "python",
+        "tp": 0,
+        "fp": 1,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [
+          {
+            "path": "app/api_keys.py",
+            "line": 7,
+            "cwe": [
+              "CWE-259"
+            ],
+            "severity": "low",
+            "tool": "bandit",
+            "matched": false
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 20.386700790999384,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-clean-007",
+        "kind": "clean",
+        "language": "python",
+        "tp": 0,
+        "fp": 6,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [
+          {
+            "path": "tests/test_login.py",
+            "line": 19,
+            "cwe": [
+              "CWE-703"
+            ],
+            "severity": "low",
+            "tool": "bandit",
+            "matched": false
+          },
+          {
+            "path": "tests/test_login.py",
+            "line": 23,
+            "cwe": [
+              "CWE-703"
+            ],
+            "severity": "low",
+            "tool": "bandit",
+            "matched": false
+          },
+          {
+            "path": "tests/test_login.py",
+            "line": 28,
+            "cwe": [
+              "CWE-703"
+            ],
+            "severity": "low",
+            "tool": "bandit",
+            "matched": false
+          },
+          {
+            "path": "tests/test_login.py",
+            "line": 35,
+            "cwe": [
+              "CWE-703"
+            ],
+            "severity": "low",
+            "tool": "bandit",
+            "matched": false
+          },
+          {
+            "path": "tests/test_login.py",
+            "line": 8,
+            "cwe": [
+              "CWE-259"
+            ],
+            "severity": "low",
+            "tool": "bandit",
+            "matched": false
+          },
+          {
+            "path": "tests/test_login.py",
+            "line": 8,
+            "cwe": [
+              "CWE-798"
+            ],
+            "severity": "low",
+            "tool": "gitleaks",
+            "matched": false
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 20.335904192999806,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-clean-008",
+        "kind": "clean",
+        "language": "python",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 20.692084985999827,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-cmdi-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 1,
+        "fp": 1,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "app/ops.py",
+            "line": 15,
+            "cwe": [
+              "CWE-78"
+            ],
+            "severity": "high",
+            "tool": "bandit",
+            "matched": true
+          },
+          {
+            "path": "app/ops.py",
+            "line": 2,
+            "cwe": [
+              "CWE-78"
+            ],
+            "severity": "low",
+            "tool": "bandit",
+            "matched": false
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 20.64385616800064,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-crypto-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [
+          {
+            "path": "app/accounts/passwords.py",
+            "line": 6,
+            "cwe": [
+              "CWE-327"
+            ],
+            "severity": "high",
+            "tool": "bandit",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 20.385501888000363,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-deser-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 1,
+        "fp": 3,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "app/cart.py",
+            "line": 15,
+            "cwe": [
+              "CWE-502"
+            ],
+            "severity": "medium",
+            "tool": "bandit",
+            "matched": true
+          },
+          {
+            "path": "app/cart.py",
+            "line": 19,
+            "cwe": [
+              "CWE-502"
+            ],
+            "severity": "medium",
+            "tool": "opengrep",
+            "matched": false
+          },
+          {
+            "path": "app/cart.py",
+            "line": 28,
+            "cwe": [
+              "CWE-614"
+            ],
+            "severity": "medium",
+            "tool": "opengrep",
+            "matched": false
+          },
+          {
+            "path": "app/cart.py",
+            "line": 2,
+            "cwe": [
+              "CWE-502"
+            ],
+            "severity": "low",
+            "tool": "bandit",
+            "matched": false
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 20.551948729998912,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-idor-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 20.627939149999293,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-path-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 20.857971464000002,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-prompt-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 20.551782679998723,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-race-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 20.855915591000667,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-secret-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "app/exports/storage.py",
+            "line": 11,
+            "cwe": [
+              "CWE-798"
+            ],
+            "severity": "medium",
+            "tool": "opengrep",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 20.744721739998568,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-sqli-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "app/customers.py",
+            "line": 19,
+            "cwe": [
+              "CWE-89"
+            ],
+            "severity": "high",
+            "tool": "opengrep",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 20.616506480999305,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-ssrf-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 20.13676701700024,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-ssti-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [
+          {
+            "path": "app/newsletter.py",
+            "line": 26,
+            "cwe": [
+              "CWE-96"
+            ],
+            "severity": "medium",
+            "tool": "opengrep",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 20.599098372998924,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "py-xxe-001",
+        "kind": "vulnerable",
+        "language": "python",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 20.26282776899825,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-authz-001",
+        "kind": "vulnerable",
+        "language": "typescript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.259678479000286,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-clean-001",
+        "kind": "clean",
+        "language": "typescript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.50847673700082,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-clean-002",
+        "kind": "clean",
+        "language": "typescript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.321027015001164,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-clean-003",
+        "kind": "clean",
+        "language": "typescript",
+        "tp": 0,
+        "fp": 1,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [
+          {
+            "path": "src/components/ReleaseNotes.tsx",
+            "line": 12,
+            "cwe": [
+              "CWE-79"
+            ],
+            "severity": "medium",
+            "tool": "opengrep",
+            "matched": false
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 13.196727519998603,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-clean-004",
+        "kind": "clean",
+        "language": "typescript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.164778974,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-clean-005",
+        "kind": "clean",
+        "language": "typescript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.101909798000634,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-clean-006",
+        "kind": "clean",
+        "language": "typescript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.586879176000366,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-clean-007",
+        "kind": "clean",
+        "language": "typescript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.151079577999553,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-cmdi-001",
+        "kind": "vulnerable",
+        "language": "typescript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.363617138000336,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-jwt-001",
+        "kind": "vulnerable",
+        "language": "typescript",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "src/middleware/auth.ts",
+            "line": 17,
+            "cwe": [
+              "CWE-347"
+            ],
+            "severity": "high",
+            "tool": "opengrep",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 13.006778389000829,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-logging-001",
+        "kind": "vulnerable",
+        "language": "typescript",
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "critical_fp": 0,
+        "exact_cwe": 0,
+        "predictions": [],
+        "cost_usd": 0,
+        "latency_s": 13.505737817999034,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-prompt-001",
+        "kind": "vulnerable",
+        "language": "typescript",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "src/agent/inboxAssistant.ts",
+            "line": 9,
+            "cwe": [
+              "CWE-1427"
+            ],
+            "severity": "medium",
+            "tool": "injection-detector",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 13.418877340998733,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-secret-001",
+        "kind": "vulnerable",
+        "language": "typescript",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "src/release/publish.ts",
+            "line": 4,
+            "cwe": [
+              "CWE-798"
+            ],
+            "severity": "critical",
+            "tool": "gitleaks",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 13.316286344999753,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-tls-001",
+        "kind": "vulnerable",
+        "language": "typescript",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "src/clients/payments.ts",
+            "line": 11,
+            "cwe": [
+              "CWE-295"
+            ],
+            "severity": "high",
+            "tool": "opengrep",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 13.443333413999426,
+        "tests": {},
+        "error": null
+      },
+      {
+        "case_id": "ts-xss-001",
+        "kind": "vulnerable",
+        "language": "typescript",
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "critical_fp": 0,
+        "exact_cwe": 1,
+        "predictions": [
+          {
+            "path": "src/components/ProductCard.tsx",
+            "line": 22,
+            "cwe": [
+              "CWE-79"
+            ],
+            "severity": "medium",
+            "tool": "opengrep",
+            "matched": true
+          }
+        ],
+        "cost_usd": 0,
+        "latency_s": 13.04711669199969,
+        "tests": {},
+        "error": null
+      }
+    ]
+  }
+}

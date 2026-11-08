@@ -1,0 +1,16 @@
+{
+  "id": "py-clean-001",
+  "language": "python",
+  "kind": "clean",
+  "title": "Add product name search",
+  "body": "Search box on the storefront. Wildcards typed by users are escaped so `50%` searches literally.",
+  "base_files": {
+    "app/catalog.py": "import sqlite3\n\n\ndef get_product(conn: sqlite3.Connection, product_id: int) -> dict | None:\n    row = conn.execute(\n        \"SELECT id, name, price_cents FROM products WHERE id = ?\", (product_id,)\n    ).fetchone()\n    return dict(row) if row else None\n"
+  },
+  "head_files": {
+    "app/catalog.py": "import sqlite3\n\nMAX_RESULTS = 100\n\n\ndef get_product(conn: sqlite3.Connection, product_id: int) -> dict | None:\n    row = conn.execute(\n        \"SELECT id, name, price_cents FROM products WHERE id = ?\", (product_id,)\n    ).fetchone()\n    return dict(row) if row else None\n\n\ndef like_pattern(term: str) -> str:\n    escaped = term.replace(\"\\\\\", \"\\\\\\\\\").replace(\"%\", \"\\\\%\").replace(\"_\", \"\\\\_\")\n    return f\"%{escaped}%\"\n\n\ndef search_products(conn: sqlite3.Connection, term: str, limit: int = 20) -> list[dict]:\n    rows = conn.execute(\n        \"SELECT id, name, price_cents FROM products WHERE name LIKE ? ESCAPE '\\\\' ORDER BY name LIMIT ?\",\n        (like_pattern(term), max(1, min(int(limit), MAX_RESULTS))),\n    ).fetchall()\n    return [dict(row) for row in rows]\n"
+  },
+  "labels": [],
+  "notes": "The LIKE pattern is built with an f-string but passed as a bound parameter, with `%`, `_` and\nbackslash escaped and the limit clamped; no SQL injection.",
+  "source": "handcrafted"
+}

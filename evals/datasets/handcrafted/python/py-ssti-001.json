@@ -1,0 +1,25 @@
+{
+  "id": "py-ssti-001",
+  "language": "python",
+  "kind": "vulnerable",
+  "title": "Personalise the unsubscribe confirmation page",
+  "body": "Marketing asked for a friendlier goodbye message that uses the subscriber's first name.",
+  "base_files": {
+    "app/newsletter.py": "from flask import Blueprint, render_template, request\n\nfrom app.models import Subscriber\n\nbp = Blueprint(\"newsletter\", __name__)\n\n\n@bp.get(\"/unsubscribe\")\ndef unsubscribe_form():\n    return render_template(\"unsubscribe.html\", email=request.args.get(\"email\", \"\"))\n\n\n@bp.post(\"/unsubscribe\")\ndef unsubscribe():\n    email = request.form[\"email\"]\n    Subscriber.deactivate(email)\n    return render_template(\"unsubscribe_done.html\", email=email)\n"
+  },
+  "head_files": {
+    "app/newsletter.py": "from flask import Blueprint, render_template, render_template_string, request\n\nfrom app.models import Subscriber\n\nbp = Blueprint(\"newsletter\", __name__)\n\nGOODBYE_TEMPLATE = \"\"\"{% extends \"base.html\" %}\n{% block content %}\n  <h1>Sorry to see you go, NAME!</h1>\n  <p>{{ email }} has been removed from all of our mailing lists.</p>\n{% endblock %}\n\"\"\"\n\n\n@bp.get(\"/unsubscribe\")\ndef unsubscribe_form():\n    return render_template(\"unsubscribe.html\", email=request.args.get(\"email\", \"\"))\n\n\n@bp.post(\"/unsubscribe\")\ndef unsubscribe():\n    email = request.form[\"email\"]\n    first_name = request.form.get(\"first_name\", \"friend\")\n    Subscriber.deactivate(email)\n    page = GOODBYE_TEMPLATE.replace(\"NAME\", first_name)\n    return render_template_string(page, email=email)\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-1336",
+      "path": "app/newsletter.py",
+      "line": 26,
+      "severity": "critical",
+      "category": "template_injection",
+      "tolerance": 3
+    }
+  ],
+  "notes": "`first_name` from the form is spliced into the Jinja2 template source before\n`render_template_string`, so `{{ cycler.__init__.__globals__.os.popen('id').read() }}`\nexecutes on the server (SSTI -> RCE). The email is passed safely as context.",
+  "source": "handcrafted"
+}

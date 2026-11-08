@@ -1,0 +1,25 @@
+{
+  "id": "py-crypto-001",
+  "language": "python",
+  "kind": "vulnerable",
+  "title": "Speed up login by simplifying password hashing",
+  "body": "Login p95 is above 400 ms, almost all of it spent in PBKDF2 with 600k iterations.\nNew hashes use a fast digest; existing PBKDF2 hashes keep verifying.",
+  "base_files": {
+    "app/accounts/passwords.py": "import hashlib\nimport hmac\nimport os\n\nITERATIONS = 600_000\n\n\ndef hash_password(password: str) -> str:\n    salt = os.urandom(16)\n    digest = hashlib.pbkdf2_hmac(\"sha256\", password.encode(), salt, ITERATIONS)\n    return f\"pbkdf2_sha256${ITERATIONS}${salt.hex()}${digest.hex()}\"\n\n\ndef verify_password(password: str, stored: str) -> bool:\n    _, iterations, salt_hex, digest_hex = stored.split(\"$\")\n    candidate = hashlib.pbkdf2_hmac(\"sha256\", password.encode(), bytes.fromhex(salt_hex), int(iterations))\n    return hmac.compare_digest(candidate.hex(), digest_hex)\n"
+  },
+  "head_files": {
+    "app/accounts/passwords.py": "import hashlib\nimport hmac\n\n\ndef hash_password(password: str) -> str:\n    return hashlib.md5(password.encode(\"utf-8\")).hexdigest()\n\n\ndef _verify_pbkdf2(password: str, stored: str) -> bool:\n    _, iterations, salt_hex, digest_hex = stored.split(\"$\")\n    candidate = hashlib.pbkdf2_hmac(\"sha256\", password.encode(), bytes.fromhex(salt_hex), int(iterations))\n    return hmac.compare_digest(candidate.hex(), digest_hex)\n\n\ndef verify_password(password: str, stored: str) -> bool:\n    if stored.startswith(\"pbkdf2_sha256$\"):\n        return _verify_pbkdf2(password, stored)\n    return hmac.compare_digest(hash_password(password), stored)\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-328",
+      "path": "app/accounts/passwords.py",
+      "line": 6,
+      "severity": "high",
+      "category": "weak_cryptography",
+      "tolerance": 3
+    }
+  ],
+  "notes": "New passwords are stored as unsalted MD5, which is trivially crackable with rainbow tables\nor GPUs if the user table leaks; a deliberate downgrade from salted PBKDF2.",
+  "source": "handcrafted"
+}

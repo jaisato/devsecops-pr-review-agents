@@ -1,0 +1,339 @@
+"""Synthesizer agent: deterministic rendering + sanitised LLM summary, then publishing."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from langgraph.runtime import Runtime
+
+from prreview import __version__
+from prreview.domain.models import CheckConclusion, Finding, ReviewEvent, Severity
+from prreview.github.render import AI_DISCLOSURE, annotation, inline_comment, render_template, review_body
+from prreview.graph.context import ReviewContext
+from prreview.graph.nodes._common import usage_entry
+from prreview.graph.state import PublishResult, ReviewDecision, ReviewState
+from prreview.guardrails.injection import redact_reflections, secret_literals
+from prreview.guardrails.spotlight import new_nonce, preamble
+from prreview.llm.client import LLMError
+from prreview.llm.prompts import PROMPT_VERSIONS, render
+from prreview.llm.schemas import ReviewSummary
+from prreview.logging import get_logger
+from prreview.repo_config import RepoConfig
+
+log = get_logger(__name__)
+ANNOTATION_BATCH = 50
+
+
+def guard_payload(value: Any, secrets: set[str]) -> Any:
+    """Last line of defence: never echo secret-looking values from the PR back to GitHub."""
+    if isinstance(value, str):
+        return redact_reflections(value, secrets)
+    if isinstance(value, dict):
+        return {k: guard_payload(v, secrets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [guard_payload(v, secrets) for v in value]
+    return value
+
+
+def _deterministic_summary(findings: list[Finding], intent: str) -> str:
+    if not findings:
+        return f"No security issues were found on the changed lines. Change intent: {intent}"
+    worst = findings[0]
+    return (
+        f"{len(findings)} finding(s); the most severe is **{worst.severity.value}**: {worst.title} "
+        f"(`{worst.location.path}:{worst.location.start_line}`)."
+    )
+
+
+def _apply_approval(state: ReviewState, findings: list[Finding]) -> tuple[list[Finding], ReviewEvent, list[str]]:
+    decision = state.get("decision") or ReviewDecision()
+    approval = state.get("approval")
+    notes: list[str] = []
+    event = decision.event
+    if approval and approval.decision:
+        action, actor = approval.decision.action, approval.decision.actor
+        if action == "publish_comment":
+            event = ReviewEvent.COMMENT
+            notes.append(f"Published as a comment-only review by decision of {actor}.")
+        elif action == "downgrade":
+            event = ReviewEvent.COMMENT
+            findings = [
+                f.model_copy(update={"severity": Severity.HIGH, "needs_verification": True})
+                if f.severity is Severity.CRITICAL
+                else f
+                for f in findings
+            ]
+            notes.append(f"Critical findings downgraded to high by {actor}.")
+        else:
+            notes.append(f"Publication approved by {actor}.")
+    return findings, event, notes
+
+
+async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> dict[str, Any]:
+    ctx = runtime.context
+    settings = ctx.settings
+    pr = state["pr"]
+    run_id = state["run_id"]
+    check_run_id = state.get("check_run_id")
+
+    current = await ctx.github.get_pull_request(pr.owner, pr.repo, pr.number)
+    if current["head"]["sha"] != pr.head_sha:
+        if check_run_id:
+            await ctx.github.update_check_run(
+                pr.owner,
+                pr.repo,
+                check_run_id,
+                {
+                    "status": "completed",
+                    "conclusion": "neutral",
+                    "output": {
+                        "title": "Superseded by a newer commit",
+                        "summary": "A newer commit was pushed; it is reviewed separately.",
+                    },
+                },
+            )
+        await ctx.recorder.run_updated(run_id, status="superseded")
+        return {"status": "superseded"}
+    if settings.kill_switch or await ctx.recorder.is_paused(pr.repo_id):
+        if check_run_id:
+            await ctx.github.update_check_run(
+                pr.owner,
+                pr.repo,
+                check_run_id,
+                {
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "output": {
+                        "title": "Review stopped by kill switch",
+                        "summary": "Publishing was stopped by an operator or maintainer.",
+                    },
+                },
+            )
+        await ctx.recorder.run_updated(run_id, status="skipped")
+        return {"status": "skipped", "skip_reason": "kill switch"}
+
+    config = state.get("config") or RepoConfig()
+    findings, event, notes = _apply_approval(state, list(state.get("final_findings", [])))
+    intent = str(state.get("scratchpad", {}).get("intent", pr.title))
+
+    tests = state.get("generated_tests", [])
+    verdicts = state.get("test_verdicts", {})
+    base_results = state.get("scratchpad", {}).get("base_results", {})
+    test_status = {}
+    for t in tests:
+        v = verdicts.get(t.id)
+        label = {
+            "passed": "✅ passes on head",
+            "product_bug": "❌ fails on head (issue reproduced)",
+            "test_bug": "⚠️ invalid test",
+            "environment": "⚠️ environment error",
+            "inconclusive": "❔ inconclusive",
+        }.get(v.verdict if v else "", "not run")
+        if base_results.get(t.id) == "passed":
+            label += " · passes on base"
+        test_status[t.id] = label
+    shown_tests = [t for t in tests if verdicts.get(t.id) and verdicts[t.id].verdict in ("passed", "product_bug")][:3]
+
+    summary, highlights, usage = _deterministic_summary(findings, intent), [], []
+    if state.get("mode") == "full" and findings:
+        nonce = new_nonce()
+        try:
+            result = await ctx.llm.structured(
+                task="summary",
+                tier="fast",
+                system=render("summary", "system", preamble=preamble(nonce)),
+                user=render(
+                    "summary",
+                    "user",
+                    intent=intent[:600],
+                    findings=findings[:30],
+                    tests_total=len(tests),
+                    tests_passed=sum(1 for v in verdicts.values() if v.verdict == "passed"),
+                    pocs_reproduced=sum(1 for f in findings for e in f.evidence if e.kind.value == "poc_reproduced"),
+                ),
+                schema=ReviewSummary,
+                metadata={"run_id": run_id, "agent": "synthesizer"},
+            )
+            summary, highlights = result.value.summary, result.value.highlights
+            usage.append(usage_entry("summary", result))
+        except LLMError as exc:
+            log.warning("summary_failed", error=str(exc))
+
+    changed = {f.path: set(f.added_lines) for f in state.get("changed_files", [])}
+    eligible = [
+        f
+        for f in findings
+        if f.severity.at_least(config.review.min_severity_to_comment)
+        and f.location.start_line in changed.get(f.location.path, set())
+        and (not f.location.end_line or f.location.end_line in changed.get(f.location.path, set()))
+    ]
+    inline = eligible[: config.review.max_inline_comments]
+    errors = state.get("errors", [])
+    if errors:
+        notes.append(f"{len(errors)} non-fatal issue(s) during the run (see run details); results may be partial.")
+    if state.get("mode") == "sast_only":
+        notes.append("Monthly LLM budget reached: static analysis only.")
+    if state.get("config_error"):
+        notes.append("The repository configuration file is invalid; defaults were used.")
+    scratch = state.get("scratchpad", {})
+    if scratch.get("injection_suspected") or scratch.get("prompt_injection_detected"):
+        where = ", ".join(scratch.get("injection_locations", [])) or "the changed code"
+        notes.append(
+            f"Text addressed to AI reviewers was found in {where}. It was treated as data, and the agents' "
+            "judgements that would lower risk were disregarded for this review."
+        )
+    trace_url = ctx.langfuse_trace_url if (not pr.private and settings.langfuse_public_traces) else None
+    run_url = f"{settings.public_base_url.rstrip('/')}/runs/{run_id}"
+    models = sorted({u["model"] for u in [*state.get("llm_usage", []), *usage]})
+    meta = {
+        "generator": "devsecops-pr-review-agents",
+        "version": __version__,
+        "ai_generated": True,
+        "run_id": run_id,
+        "head_sha": pr.head_sha,
+        "models": models,
+        "prompt_versions": PROMPT_VERSIONS,
+    }
+    body = review_body(
+        findings=findings,
+        inline=inline,
+        summary=summary,
+        highlights=highlights,
+        tests=shown_tests,
+        test_status=test_status,
+        decision_reasons=(state.get("decision") or ReviewDecision()).reasons,
+        notes=notes,
+        trace_url=trace_url,
+        run_url=run_url,
+        meta=meta,
+    )
+    secrets = secret_literals(state.get("head_contents", {}))
+    payload = guard_payload(
+        {
+            "commit_id": pr.head_sha,
+            "event": event.value,
+            "body": body,
+            "comments": [inline_comment(f) for f in inline],
+        },
+        secrets,
+    )
+    try:
+        review_id = await ctx.github.create_review(pr.owner, pr.repo, pr.number, payload)
+    except Exception as exc:
+        log.warning("review_inline_rejected", error=str(exc)[:300])
+        payload["comments"] = []
+        inline = []
+        review_id = await ctx.github.create_review(pr.owner, pr.repo, pr.number, payload)
+
+    # Close the race between the pre-publication SHA check and create_review(): if a commit landed
+    # meanwhile, a blocking review would apply to stale code, so it is dismissed.
+    latest = await ctx.github.get_pull_request(pr.owner, pr.repo, pr.number)
+    if latest["head"]["sha"] != pr.head_sha:
+        if event is ReviewEvent.REQUEST_CHANGES:
+            await ctx.github.dismiss_review(
+                pr.owner, pr.repo, pr.number, review_id, "Superseded by a newer commit; it will be reviewed separately."
+            )
+        if check_run_id:
+            await ctx.github.update_check_run(
+                pr.owner,
+                pr.repo,
+                check_run_id,
+                {
+                    "status": "completed",
+                    "conclusion": "neutral",
+                    "output": {
+                        "title": "Superseded by a newer commit",
+                        "summary": "A newer commit was pushed while publishing.",
+                    },
+                },
+            )
+        await ctx.recorder.run_updated(run_id, status="superseded", review_id=review_id)
+        await ctx.recorder.audit("review_superseded_after_publish", {"review_id": review_id}, run_id=run_id)
+        return {"status": "superseded", "llm_usage": usage}
+
+    decision = state.get("decision") or ReviewDecision()
+    conclusion = decision.conclusion
+    approval = state.get("approval")
+    if event is ReviewEvent.COMMENT and conclusion is CheckConclusion.FAILURE and approval and approval.decision:
+        conclusion = CheckConclusion.NEUTRAL
+    counts = {s.value: sum(1 for f in findings if f.severity is s) for s in Severity}
+    headline = (
+        "No security findings on the changed lines"
+        if not findings
+        else f"{len(findings)} finding(s) on the changed lines"
+    )
+    lines = [
+        *decision.reasons,
+        *notes,
+        f"LLM cost for this run: ${sum(u['cost_usd'] for u in [*state.get('llm_usage', []), *usage]):.4f}",
+    ]
+    if check_run_id:
+        annotations = guard_payload([annotation(f) for f in findings if f.location.path in changed], secrets)
+        summary_md = guard_payload(
+            render_template(
+                "check_summary.md.j2",
+                headline=headline,
+                counts=counts,
+                lines=lines,
+                trace_url=trace_url,
+                disclosure=AI_DISCLOSURE,
+            ),
+            secrets,
+        )
+        await ctx.github.update_check_run(
+            pr.owner,
+            pr.repo,
+            check_run_id,
+            {
+                "status": "completed",
+                "conclusion": conclusion.value,
+                "output": {"title": headline, "summary": summary_md, "annotations": annotations[:ANNOTATION_BATCH]},
+            },
+        )
+        for start in range(ANNOTATION_BATCH, len(annotations), ANNOTATION_BATCH):
+            await ctx.github.update_check_run(
+                pr.owner,
+                pr.repo,
+                check_run_id,
+                {
+                    "output": {
+                        "title": headline,
+                        "summary": summary_md,
+                        "annotations": annotations[start : start + ANNOTATION_BATCH],
+                    }
+                },
+            )
+    published = PublishResult(
+        review_id=review_id, check_run_id=check_run_id, inline_comments=len(inline), event=event, trace_url=trace_url
+    )
+    await ctx.recorder.run_updated(
+        run_id, status="completed", review_id=review_id, conclusion=conclusion.value, event=event.value
+    )
+    await ctx.recorder.audit(
+        "review_published",
+        {"review_id": review_id, "event": event.value, "inline": len(inline), "counts": counts},
+        run_id=run_id,
+    )
+    return {"published": published, "status": "completed", "llm_usage": usage}
+
+
+async def report_skip(state: ReviewState, runtime: Runtime[ReviewContext]) -> dict[str, Any]:
+    ctx = runtime.context
+    pr = state.get("pr")
+    reason = state.get("skip_reason") or "skipped"
+    if pr is not None:
+        await ctx.recorder.run_updated(state["run_id"], status="skipped", skip_reason=reason)
+        await ctx.recorder.audit("review_skipped", {"reason": reason}, run_id=state["run_id"])
+    if pr is not None and state.get("scratchpad", {}).get("notify_skip"):
+        await ctx.github.create_check_run(
+            pr.owner,
+            pr.repo,
+            {
+                "name": ctx.settings.check_run_name,
+                "head_sha": pr.head_sha,
+                "status": "completed",
+                "conclusion": "neutral",
+                "output": {"title": "Review skipped", "summary": f"The automated review was skipped: {reason}."},
+            },
+        )
+    return {"status": "skipped"}

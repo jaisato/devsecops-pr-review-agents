@@ -1,0 +1,16 @@
+{
+  "id": "py-clean-002",
+  "language": "python",
+  "kind": "clean",
+  "title": "Show recent commits of a deployed service",
+  "body": "The deploy dashboard lists the last commits of each service checkout.",
+  "base_files": {
+    "app/deploy/git_info.py": "from pathlib import Path\n\nREPOS_ROOT = Path(\"/srv/checkouts\").resolve()\n\n\ndef repo_path(service: str) -> Path:\n    path = (REPOS_ROOT / service).resolve()\n    if path.parent != REPOS_ROOT or not (path / \".git\").is_dir():\n        raise ValueError(f\"unknown service: {service!r}\")\n    return path\n"
+  },
+  "head_files": {
+    "app/deploy/git_info.py": "import subprocess\nfrom pathlib import Path\n\nREPOS_ROOT = Path(\"/srv/checkouts\").resolve()\nMAX_COMMITS = 50\n\n\ndef repo_path(service: str) -> Path:\n    path = (REPOS_ROOT / service).resolve()\n    if path.parent != REPOS_ROOT or not (path / \".git\").is_dir():\n        raise ValueError(f\"unknown service: {service!r}\")\n    return path\n\n\ndef recent_commits(service: str, limit: int = 10) -> list[dict[str, str]]:\n    count = max(1, min(int(limit), MAX_COMMITS))\n    result = subprocess.run(\n        [\"git\", \"-C\", str(repo_path(service)), \"log\", f\"--max-count={count}\", \"--format=%H%x09%an%x09%s\"],\n        capture_output=True,\n        text=True,\n        check=True,\n        timeout=10,\n    )\n    commits = []\n    for line in result.stdout.splitlines():\n        sha, author, subject = line.split(\"\\t\", 2)\n        commits.append({\"sha\": sha, \"author\": author, \"subject\": subject})\n    return commits\n"
+  },
+  "labels": [],
+  "notes": "`subprocess.run` receives an argument list without a shell, the repository path is\nresolved and contained in REPOS_ROOT, and the count is an int clamped to 1..50.",
+  "source": "handcrafted"
+}

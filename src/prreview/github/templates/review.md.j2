@@ -1,0 +1,49 @@
+## 🛡️ DevSecOps multi-agent review
+
+{{ summary | md(1200) }}
+
+{% for h in highlights %}
+- {{ h }}
+{% endfor %}
+{% if findings %}
+
+### Findings
+
+| | Severity | Finding | Location | Evidence |
+|---|---|---|---|---|
+{% for f in findings %}
+| {{ f.severity | icon }} | {{ f.severity.value }}{% if f.needs_verification %} (needs verification){% endif %} | {{ f.title }} | {{ (f.location.path ~ ':' ~ f.location.start_line) | icode }}{% if f.id not in inline_ids %} ¹{% endif %} | {{ f | evidence }} |
+{% endfor %}
+{% if findings | rejectattr("id", "in", inline_ids) | list %}
+
+¹ Not posted inline (outside the diff, below the configured threshold, or over the inline comment limit).
+{% endif %}
+{% else %}
+
+No security findings on the changed lines. ✅
+{% endif %}
+{% if tests %}
+
+### Generated tests (executed in an isolated gVisor sandbox)
+
+{% for t in tests %}
+<details><summary>{{ t.purpose.value }} · {{ t.path | icode }} · {{ test_status.get(t.id, "not run") }}</summary>
+
+{{ t.content | code(lang_hint(t.path)) }}
+
+</details>
+{% endfor %}
+{% endif %}
+{% if decision_reasons or notes %}
+
+### Notes
+{% for r in decision_reasons %}
+- {{ r }}
+{% endfor %}
+{% for n in notes %}
+- {{ n }}
+{% endfor %}
+{% endif %}
+
+---
+<sub>{{ disclosure }}{% if trace_url %} · [Agent trace (Langfuse)]({{ trace_url | url }}){% endif %} · [Run details]({{ run_url | url }}) · Reply `/ai-review dismiss <fingerprint>` to suppress a finding.</sub>

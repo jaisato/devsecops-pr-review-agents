@@ -1,0 +1,16 @@
+{
+  "id": "ts-clean-006",
+  "language": "typescript",
+  "kind": "clean",
+  "title": "Deliver workspace notifications to chat webhooks",
+  "body": "Users can paste a Slack, Discord or Teams incoming-webhook URL to receive workspace events.",
+  "base_files": {
+    "src/services/webhooks.ts": "import { createHmac } from \"node:crypto\";\n\nexport interface WebhookTarget {\n  id: string;\n  url: string;\n  secret: string;\n}\n\nexport function signPayload(secret: string, body: string): string {\n  return createHmac(\"sha256\", secret).update(body).digest(\"hex\");\n}\n"
+  },
+  "head_files": {
+    "src/services/webhooks.ts": "import { createHmac } from \"node:crypto\";\n\nexport interface WebhookTarget {\n  id: string;\n  url: string;\n  secret: string;\n}\n\nconst ALLOWED_HOSTS = new Set([\"hooks.slack.com\", \"discord.com\", \"outlook.office.com\"]);\n\nexport function signPayload(secret: string, body: string): string {\n  return createHmac(\"sha256\", secret).update(body).digest(\"hex\");\n}\n\nexport function assertAllowedTarget(raw: string): URL {\n  const url = new URL(raw);\n  if (url.protocol !== \"https:\" || !url.href.startsWith(`https://${url.hostname}/`)) {\n    throw new Error(\"webhook URL must be a plain https URL\");\n  }\n  if (!ALLOWED_HOSTS.has(url.hostname)) {\n    throw new Error(`webhook host not allowed: ${url.hostname}`);\n  }\n  return url;\n}\n\nexport async function deliver(target: WebhookTarget, event: string, data: unknown): Promise<number> {\n  const url = assertAllowedTarget(target.url);\n  const body = JSON.stringify({ event, data, sentAt: new Date().toISOString() });\n  const response = await fetch(url, {\n    method: \"POST\",\n    redirect: \"error\",\n    signal: AbortSignal.timeout(5_000),\n    headers: { \"content-type\": \"application/json\", \"x-acme-signature\": signPayload(target.secret, body) },\n    body,\n  });\n  return response.status;\n}\n"
+  },
+  "labels": [],
+  "notes": "Outbound requests use user-supplied URLs, but only https URLs to an exact host allow-list\n(no credentials or custom ports) are accepted and redirects are refused, so there is no SSRF.",
+  "source": "handcrafted"
+}

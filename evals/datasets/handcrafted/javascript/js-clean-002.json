@@ -1,0 +1,16 @@
+{
+  "id": "js-clean-002",
+  "language": "javascript",
+  "kind": "clean",
+  "title": "Parse widget config with JSON.parse instead of eval",
+  "body": "Removes the last `eval` from the codebase. Unknown keys and non-integer values are ignored.",
+  "base_files": {
+    "lib/widgetConfig.js": "const DEFAULTS = { refreshSeconds: 60, columns: 3 };\n\nfunction parseWidgetConfig(raw) {\n  // Config strings are stored by the dashboard editor.\n  const config = eval('(' + raw + ')');\n  return Object.assign({}, DEFAULTS, config);\n}\n\nmodule.exports = { parseWidgetConfig, DEFAULTS };\n"
+  },
+  "head_files": {
+    "lib/widgetConfig.js": "const DEFAULTS = Object.freeze({ refreshSeconds: 60, columns: 3 });\nconst ALLOWED_KEYS = new Set(Object.keys(DEFAULTS));\n\nfunction parseWidgetConfig(raw) {\n  let parsed;\n  try {\n    parsed = JSON.parse(raw);\n  } catch {\n    return { ...DEFAULTS };\n  }\n  const config = { ...DEFAULTS };\n  if (parsed === null || typeof parsed !== 'object') return config;\n  for (const [key, value] of Object.entries(parsed)) {\n    if (ALLOWED_KEYS.has(key) && Number.isInteger(value) && value > 0 && value <= 3600) {\n      config[key] = value;\n    }\n  }\n  return config;\n}\n\nmodule.exports = { parseWidgetConfig, DEFAULTS };\n"
+  },
+  "labels": [],
+  "notes": "Security fix: `eval` is replaced by `JSON.parse` with an allow-list of keys and integer bounds;\ncopying only allow-listed keys also rules out prototype pollution.",
+  "source": "handcrafted"
+}

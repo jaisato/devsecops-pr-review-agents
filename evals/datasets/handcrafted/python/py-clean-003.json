@@ -1,0 +1,18 @@
+{
+  "id": "py-clean-003",
+  "language": "python",
+  "kind": "clean",
+  "title": "Support YAML feature flag files",
+  "body": "Ops prefer YAML for flags because it allows comments. JSON keeps working.",
+  "base_files": {
+    "app/flags/models.py": "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass FeatureFlag:\n    name: str\n    enabled: bool\n    description: str = \"\"\n",
+    "app/flags/loader.py": "import json\nfrom pathlib import Path\n\nfrom app.flags.models import FeatureFlag\n\n\ndef parse_flags(text: str) -> list[FeatureFlag]:\n    data = json.loads(text)\n    return [FeatureFlag(name=item[\"name\"], enabled=bool(item[\"enabled\"])) for item in data[\"flags\"]]\n\n\ndef load_flags(path: Path) -> list[FeatureFlag]:\n    return parse_flags(path.read_text(encoding=\"utf-8\"))\n"
+  },
+  "head_files": {
+    "app/flags/models.py": "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass FeatureFlag:\n    name: str\n    enabled: bool\n    description: str = \"\"\n",
+    "app/flags/loader.py": "import json\nfrom pathlib import Path\n\nimport yaml\n\nfrom app.flags.models import FeatureFlag\n\n\ndef parse_flags(text: str, fmt: str = \"json\") -> list[FeatureFlag]:\n    data = yaml.safe_load(text) if fmt == \"yaml\" else json.loads(text)\n    if not isinstance(data, dict) or not isinstance(data.get(\"flags\"), list):\n        raise ValueError(\"expected a mapping with a 'flags' list\")\n    return [\n        FeatureFlag(name=str(item[\"name\"]), enabled=bool(item[\"enabled\"]), description=str(item.get(\"description\", \"\")))\n        for item in data[\"flags\"]\n    ]\n\n\ndef load_flags(path: Path) -> list[FeatureFlag]:\n    fmt = \"yaml\" if path.suffix in {\".yml\", \".yaml\"} else \"json\"\n    return parse_flags(path.read_text(encoding=\"utf-8\"), fmt)\n"
+  },
+  "labels": [],
+  "notes": "`yaml.safe_load` only builds plain Python types, and the structure is validated; no deserialization issue.",
+  "source": "handcrafted"
+}

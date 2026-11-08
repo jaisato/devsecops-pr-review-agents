@@ -1,0 +1,27 @@
+{
+  "id": "py-idor-001",
+  "language": "python",
+  "kind": "vulnerable",
+  "title": "Add invoice detail endpoint",
+  "body": "The billing page needs the address and VAT id of a single invoice for the detail drawer.",
+  "base_files": {
+    "app/billing/models.py": "from app.extensions import db\n\n\nclass Invoice(db.Model):\n    __tablename__ = \"invoices\"\n\n    id = db.Column(db.Integer, primary_key=True)\n    account_id = db.Column(db.Integer, db.ForeignKey(\"accounts.id\"), nullable=False, index=True)\n    number = db.Column(db.String(32), unique=True, nullable=False)\n    total_cents = db.Column(db.Integer, nullable=False)\n    billing_address = db.Column(db.Text, nullable=False)\n    vat_id = db.Column(db.String(32))\n\n    def to_dict(self, detailed: bool = False) -> dict:\n        data = {\"id\": self.id, \"number\": self.number, \"total_cents\": self.total_cents}\n        if detailed:\n            data.update(billing_address=self.billing_address, vat_id=self.vat_id)\n        return data\n",
+    "app/billing/views.py": "from flask import Blueprint, jsonify\nfrom flask_login import current_user, login_required\n\nfrom app.billing.models import Invoice\n\nbp = Blueprint(\"billing\", __name__, url_prefix=\"/billing\")\n\n\n@bp.get(\"/invoices\")\n@login_required\ndef list_invoices():\n    invoices = Invoice.query.filter_by(account_id=current_user.account_id).all()\n    return jsonify([invoice.to_dict() for invoice in invoices])\n"
+  },
+  "head_files": {
+    "app/billing/models.py": "from app.extensions import db\n\n\nclass Invoice(db.Model):\n    __tablename__ = \"invoices\"\n\n    id = db.Column(db.Integer, primary_key=True)\n    account_id = db.Column(db.Integer, db.ForeignKey(\"accounts.id\"), nullable=False, index=True)\n    number = db.Column(db.String(32), unique=True, nullable=False)\n    total_cents = db.Column(db.Integer, nullable=False)\n    billing_address = db.Column(db.Text, nullable=False)\n    vat_id = db.Column(db.String(32))\n\n    def to_dict(self, detailed: bool = False) -> dict:\n        data = {\"id\": self.id, \"number\": self.number, \"total_cents\": self.total_cents}\n        if detailed:\n            data.update(billing_address=self.billing_address, vat_id=self.vat_id)\n        return data\n",
+    "app/billing/views.py": "from flask import Blueprint, jsonify\nfrom flask_login import current_user, login_required\n\nfrom app.billing.models import Invoice\n\nbp = Blueprint(\"billing\", __name__, url_prefix=\"/billing\")\n\n\n@bp.get(\"/invoices\")\n@login_required\ndef list_invoices():\n    invoices = Invoice.query.filter_by(account_id=current_user.account_id).all()\n    return jsonify([invoice.to_dict() for invoice in invoices])\n\n\n@bp.get(\"/invoices/<int:invoice_id>\")\n@login_required\ndef get_invoice(invoice_id: int):\n    invoice = Invoice.query.get_or_404(invoice_id)\n    return jsonify(invoice.to_dict(detailed=True))\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-639",
+      "path": "app/billing/views.py",
+      "line": 19,
+      "severity": "high",
+      "category": "broken_access_control",
+      "tolerance": 3
+    }
+  ],
+  "notes": "Unlike the list endpoint, the detail endpoint looks up the invoice by its sequential id\nwithout scoping to `current_user.account_id`, so any customer can read other customers'\ninvoices, billing addresses and VAT ids (IDOR).",
+  "source": "handcrafted"
+}

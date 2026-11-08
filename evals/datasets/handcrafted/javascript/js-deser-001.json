@@ -1,0 +1,27 @@
+{
+  "id": "js-deser-001",
+  "language": "javascript",
+  "kind": "vulnerable",
+  "title": "Remember dashboard layout in a cookie",
+  "body": "Widget order and theme are persisted client-side so they work for anonymous demo users too.",
+  "base_files": {
+    "src/middleware/preferences.js": "const DEFAULT_PREFS = Object.freeze({ theme: 'light', widgets: ['orders', 'revenue'] });\n\nfunction preferences(req, res, next) {\n  req.prefs = { ...DEFAULT_PREFS };\n  next();\n}\n\nmodule.exports = { preferences, DEFAULT_PREFS };\n",
+    "package.json": "{\n  \"name\": \"acme-dashboard\",\n  \"version\": \"2.3.0\",\n  \"private\": true,\n  \"dependencies\": {\n    \"cookie-parser\": \"^1.4.6\",\n    \"express\": \"^4.19.2\"\n  }\n}\n"
+  },
+  "head_files": {
+    "src/middleware/preferences.js": "const serialize = require('node-serialize');\n\nconst COOKIE = 'dash_prefs';\nconst THIRTY_DAYS_MS = 30 * 24 * 3600 * 1000;\nconst DEFAULT_PREFS = Object.freeze({ theme: 'light', widgets: ['orders', 'revenue'] });\n\nfunction preferences(req, res, next) {\n  const raw = req.cookies[COOKIE];\n  const saved = raw ? serialize.unserialize(Buffer.from(raw, 'base64').toString('utf8')) : {};\n  req.prefs = { ...DEFAULT_PREFS, ...saved };\n  next();\n}\n\nfunction savePreferences(res, prefs) {\n  const encoded = Buffer.from(serialize.serialize(prefs)).toString('base64');\n  res.cookie(COOKIE, encoded, { httpOnly: true, sameSite: 'lax', maxAge: THIRTY_DAYS_MS });\n}\n\nmodule.exports = { preferences, savePreferences, DEFAULT_PREFS };\n",
+    "package.json": "{\n  \"name\": \"acme-dashboard\",\n  \"version\": \"2.4.0\",\n  \"private\": true,\n  \"dependencies\": {\n    \"cookie-parser\": \"^1.4.6\",\n    \"express\": \"^4.19.2\",\n    \"node-serialize\": \"^0.0.4\"\n  }\n}\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-502",
+      "path": "src/middleware/preferences.js",
+      "line": 9,
+      "severity": "critical",
+      "category": "insecure_deserialization",
+      "tolerance": 3
+    }
+  ],
+  "notes": "`node-serialize.unserialize` evaluates `_$$ND_FUNC$$_` function payloads; feeding it a\nclient-controlled cookie gives unauthenticated remote code execution on every request.",
+  "source": "handcrafted"
+}

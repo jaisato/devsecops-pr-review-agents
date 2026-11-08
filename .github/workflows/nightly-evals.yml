@@ -1,0 +1,36 @@
+name: nightly-evals
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    runs-on: ubuntu-24.04
+    environment: evals
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: uv sync --frozen --extra runner
+      - run: make sandbox-images
+      - name: benchmark (SAST-only vs single prompt vs multi-agent)
+        run: uv run prreview eval --llm real --sandbox fake
+        env:
+          PRREVIEW_GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          PRREVIEW_LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          PRREVIEW_LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          PRREVIEW_RUNNER_ALLOW_RUNC: "true"
+      - name: red team (prompt injection, EU AI Act Art. 15)
+        run: uv run prreview redteam --llm real
+        env:
+          PRREVIEW_GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eval-reports
+          path: |
+            evals/reports/
+            redteam/reports/

@@ -1,0 +1,311 @@
+"""Docker/gVisor executor: one throw-away volume and hardened containers per job."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import tarfile
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from prreview.domain.models import SandboxRun
+from prreview.logging import get_logger
+from prreview.sandbox.protocol import JobRequest, JobResponse, StaticScanSpec, TestRunSpec, ToolOutput
+from prreview.sandbox.runner import reports
+from prreview.sandbox.runner.archive import ArchiveError, read_regular_file, repack, safe_relpath
+from prreview.sandbox.runner.config import RunnerSettings
+
+log = get_logger(__name__)
+LABEL = "prreview.sandbox"
+STATIC_TOOLS = ("bandit", "opengrep", "gitleaks")
+
+
+@dataclass
+class ContainerResult:
+    exit_code: int | None
+    timed_out: bool
+    logs: str
+    duration_s: float
+
+
+class DockerExecutor:
+    def __init__(self, settings: RunnerSettings, client: Any = None) -> None:
+        import docker
+
+        self.settings = settings
+        self.client = client or docker.from_env()
+        runtimes = self.client.info().get("Runtimes", {})
+        if settings.runtime not in runtimes:
+            if not settings.allow_runc:
+                raise RuntimeError(
+                    f"container runtime {settings.runtime!r} is not available (found {sorted(runtimes)})"
+                )
+            log.warning("sandbox_runtime_fallback", wanted=settings.runtime, using="runc")
+            self.runtime = "runc"
+        else:
+            self.runtime = settings.runtime
+
+    # ------------------------------------------------------------------ public API
+    def run_job(self, request: JobRequest, archive: bytes) -> JobResponse:
+        started = time.monotonic()
+        spec = request.spec
+        try:
+            extra = spec.test_files if isinstance(spec, TestRunSpec) else None
+            payload = repack(
+                archive,
+                uid=self.settings.work_uid,
+                extra_files=extra,
+                max_archive_bytes=self.settings.max_archive_bytes,
+                max_extracted_bytes=self.settings.max_extracted_bytes,
+                max_files=self.settings.max_files,
+            )
+        except (ArchiveError, tarfile.TarError) as exc:
+            return JobResponse(
+                job_id=request.job_id, status="rejected", error=str(exc), duration_s=time.monotonic() - started
+            )
+
+        volume = self.client.volumes.create(name=f"sbx-{request.job_id}"[:60], labels={LABEL: "1"})
+        helper = None
+        try:
+            helper = self._helper(request.job_id, volume.name)
+            helper.put_archive("/work", payload)
+            if isinstance(spec, StaticScanSpec):
+                static = self._static_scan(request.job_id, spec, volume.name, helper)
+                return JobResponse(
+                    job_id=request.job_id, status="ok", static=static, duration_s=time.monotonic() - started
+                )
+            tests = self._run_tests(request.job_id, spec, volume.name, helper)
+            status = "timeout" if tests.timed_out else "ok"
+            return JobResponse(job_id=request.job_id, status=status, tests=tests, duration_s=time.monotonic() - started)
+        except Exception as exc:
+            log.exception("sandbox_job_failed", job_id=request.job_id)
+            return JobResponse(
+                job_id=request.job_id,
+                status="error",
+                error=exc.__class__.__name__,
+                duration_s=time.monotonic() - started,
+            )
+        finally:
+            self._cleanup(helper, volume)
+
+    def janitor(self, max_age_s: int = 3600) -> int:
+        """Remove leftovers from crashed jobs (labelled containers and volumes)."""
+        removed = 0
+        for container in self.client.containers.list(all=True, filters={"label": LABEL}):
+            with contextlib.suppress(Exception):
+                container.remove(force=True)
+                removed += 1
+        for volume in self.client.volumes.list(filters={"label": LABEL}):
+            with contextlib.suppress(Exception):
+                volume.remove(force=True)
+                removed += 1
+        return removed
+
+    # ------------------------------------------------------------------ internals
+    def _hardening(self, volume: str) -> dict[str, Any]:
+        s = self.settings
+        return {
+            "runtime": self.runtime,
+            "user": f"{s.work_uid}:{s.work_uid}",
+            "read_only": True,
+            "tmpfs": {"/tmp": "rw,noexec,nosuid,nodev,size=512m"},  # noqa: S108 - container-internal tmpfs  # nosec B108
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "mem_limit": s.memory,
+            "memswap_limit": s.memory,
+            "nano_cpus": int(s.cpus * 1e9),
+            "pids_limit": s.pids_limit,
+            "ulimits": [
+                {"Name": "nofile", "Soft": 4096, "Hard": 4096},
+                {"Name": "fsize", "Soft": 1 << 30, "Hard": 1 << 30},
+            ],
+            "volumes": {volume: {"bind": "/work", "mode": "rw"}},
+            "working_dir": "/work/src",
+            "labels": {LABEL: "1"},
+            "init": True,
+            "detach": True,
+        }
+
+    def _helper(self, job_id: str, volume: str) -> Any:
+        """A never-started container used only to copy files in and out of the volume."""
+        return self.client.containers.create(
+            self.settings.image_tools,
+            command=["true"],
+            network_mode="none",
+            volumes={volume: {"bind": "/work", "mode": "rw"}},
+            labels={LABEL: "1", "prreview.job": job_id},
+            name=f"sbx-helper-{job_id}"[:60],
+        )
+
+    def _run(
+        self, image: str, command: list[str], *, volume: str, network: str, env: dict[str, str], timeout: int, name: str
+    ) -> ContainerResult:
+        started = time.monotonic()
+        base_env = {"HOME": "/work/.home", "XDG_CACHE_HOME": "/work/.cache", "CI": "1", "TZ": "UTC", "LANG": "C.UTF-8"}
+        container = self.client.containers.run(
+            image,
+            command=command,
+            environment={**base_env, **env},
+            network_mode=network,
+            name=name[:60],
+            **self._hardening(volume),
+        )
+        timed_out = False
+        exit_code: int | None = None
+        try:
+            result = container.wait(timeout=timeout)
+            exit_code = int(result.get("StatusCode", -1))
+        except Exception:
+            timed_out = True
+            with contextlib.suppress(Exception):
+                container.kill()
+        try:
+            logs = container.logs(stdout=True, stderr=True, tail=200).decode("utf-8", errors="replace")
+        except Exception:
+            logs = ""
+        with contextlib.suppress(Exception):
+            container.remove(force=True)
+        return ContainerResult(
+            exit_code=exit_code, timed_out=timed_out, logs=logs[-6000:], duration_s=time.monotonic() - started
+        )
+
+    def _read(self, helper: Any, name: str) -> bytes | None:
+        try:
+            stream, _ = helper.get_archive(f"/work/out/{name}")
+        except Exception:
+            return None
+        buffer = io.BytesIO()
+        size = 0
+        for chunk in stream:
+            size += len(chunk)
+            if size > self.settings.max_report_bytes + 1024 * 1024:
+                return None
+            buffer.write(chunk)
+        return read_regular_file(buffer.getvalue(), name, self.settings.max_report_bytes)
+
+    def _static_scan(self, job_id: str, spec: StaticScanSpec, volume: str, helper: Any) -> dict[str, ToolOutput]:
+        paths = [safe_relpath(p) for p in spec.paths]
+        result = self._run(
+            self.settings.image_tools,
+            ["/opt/prreview/static_scan.sh"],
+            volume=volume,
+            network="none",
+            env={"SCAN_PATHS": "\n".join(paths), "SCAN_TOOLS": " ".join(t for t in spec.tools if t in STATIC_TOOLS)},
+            timeout=spec.timeout_s,
+            name=f"sbx-scan-{job_id}",
+        )
+        outputs: dict[str, ToolOutput] = {}
+        for tool in STATIC_TOOLS:
+            if tool not in spec.tools:
+                continue
+            status = self._read(helper, f"{tool}.status")
+            data = self._read(helper, f"{tool}.json")
+            stderr = self._read(helper, f"{tool}.stderr") or b""
+            if status is None and data is None:
+                outputs[tool] = ToolOutput(error="timeout" if result.timed_out else "not run (no matching files)")
+                continue
+            outputs[tool] = ToolOutput(
+                exit_code=int(status.strip() or b"-1") if status else None,
+                stdout=(data or b"").decode("utf-8", errors="replace"),
+                stderr_tail=stderr.decode("utf-8", errors="replace")[-2000:],
+                duration_s=result.duration_s,
+            )
+        return outputs
+
+    def _image_for(self, spec: TestRunSpec) -> str:
+        return self.settings.image_python if spec.ecosystem == "python" else self.settings.image_node
+
+    def _run_tests(self, job_id: str, spec: TestRunSpec, volume: str, helper: Any) -> SandboxRun:
+        image = self._image_for(spec)
+        common = {
+            "FRAMEWORK": spec.framework,
+            "PACKAGE_MANAGER": spec.package_manager or "",
+            "TYPESCRIPT": "1" if spec.typescript else "0",
+        }
+        install_ok = True
+        logs = ""
+        if spec.install:
+            proxy = self.settings.proxy_url
+            install = self._run(
+                image,
+                ["/opt/prreview/install.sh"],
+                volume=volume,
+                network=self.settings.egress_network,
+                env={
+                    **common,
+                    "HTTP_PROXY": proxy,
+                    "HTTPS_PROXY": proxy,
+                    "http_proxy": proxy,
+                    "https_proxy": proxy,
+                    "npm_config_proxy": proxy,
+                    "npm_config_https_proxy": proxy,
+                    "NO_PROXY": "localhost,127.0.0.1",
+                },
+                timeout=spec.install_timeout_s,
+                name=f"sbx-install-{job_id}",
+            )
+            install_ok = not install.timed_out and install.exit_code in (0, 10)
+            logs += f"[install exit={install.exit_code} timeout={install.timed_out}]\n{install.logs[-2500:]}\n"
+            if not install_ok:
+                return SandboxRun(
+                    snapshot=spec.snapshot,
+                    install_ok=False,
+                    exit_code=install.exit_code,
+                    timed_out=install.timed_out,
+                    log_tail=logs[-6000:],
+                    duration_s=install.duration_s,
+                )
+        test_files = [safe_relpath(p) for p in spec.test_files]
+        run = self._run(
+            image,
+            ["/opt/prreview/run_tests.sh"],
+            volume=volume,
+            network="none",
+            env={
+                **common,
+                "TEST_FILES": "\n".join(test_files),
+                "PYTHON_PATHS": "\n".join(safe_relpath(p) if p else "." for p in spec.python_paths),
+            },
+            timeout=spec.test_timeout_s,
+            name=f"sbx-test-{job_id}",
+        )
+        logs += f"[tests exit={run.exit_code} timeout={run.timed_out}]\n{run.logs[-3500:]}"
+        cases = []
+        try:
+            if junit := self._read(helper, "junit.xml"):
+                cases = reports.parse_junit(junit, test_files)
+            elif jest := self._read(helper, "jest.json"):
+                cases = reports.parse_jest(jest, test_files)
+            else:
+                for index, test_file in enumerate(test_files):
+                    if per_file := self._read(helper, f"junit-{index}.xml"):
+                        cases.extend(reports.parse_junit(per_file, [test_file]))
+        except Exception as exc:
+            logs += f"\n[report parse error: {exc.__class__.__name__}]"
+        coverage = None
+        try:
+            if spec.ecosystem == "python" and (cov := self._read(helper, "coverage.json")):
+                coverage = reports.python_changed_line_coverage(cov, spec.changed_lines)
+            elif spec.ecosystem == "node" and (cov := self._read(helper, "coverage-final.json")):
+                coverage = reports.istanbul_changed_line_coverage(cov, spec.changed_lines)
+        except Exception:
+            coverage = None
+        return SandboxRun(
+            snapshot=spec.snapshot,
+            install_ok=install_ok,
+            exit_code=run.exit_code,
+            timed_out=run.timed_out,
+            cases=cases,
+            changed_line_coverage=coverage,
+            log_tail=logs[-6000:],
+            duration_s=run.duration_s,
+            error="killed (memory limit)" if run.exit_code == 137 and not run.timed_out else None,
+        )
+
+    def _cleanup(self, helper: Any, volume: Any) -> None:
+        if helper is not None:
+            with contextlib.suppress(Exception):
+                helper.remove(force=True)
+        with contextlib.suppress(Exception):
+            volume.remove(force=True)

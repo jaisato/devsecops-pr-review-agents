@@ -1,0 +1,17 @@
+{
+  "id": "js-clean-001",
+  "language": "javascript",
+  "kind": "clean",
+  "title": "Return to the originally requested page after SSO login",
+  "body": "`/sso/start?next=/projects/42` now brings the user back to the project once the IdP round-trip completes.",
+  "base_files": {
+    "src/routes/sso.js": "const express = require('express');\nconst { buildAuthorizeUrl, exchangeCode } = require('../services/sso');\n\nconst router = express.Router();\n\nrouter.get('/sso/start', (req, res) => {\n  res.redirect(buildAuthorizeUrl(req.session));\n});\n\nrouter.get('/sso/callback', async (req, res) => {\n  const user = await exchangeCode(req.query.code, req.query.state, req.session);\n  req.session.regenerate((err) => {\n    if (err) return res.status(500).end();\n    req.session.userId = user.id;\n    return res.redirect('/dashboard');\n  });\n});\n\nmodule.exports = router;\n"
+  },
+  "head_files": {
+    "src/routes/sso.js": "const express = require('express');\nconst { safeReturnPath } = require('../lib/redirects');\nconst { buildAuthorizeUrl, exchangeCode } = require('../services/sso');\n\nconst router = express.Router();\n\nrouter.get('/sso/start', (req, res) => {\n  req.session.returnTo = safeReturnPath(req.query.next);\n  res.redirect(buildAuthorizeUrl(req.session));\n});\n\nrouter.get('/sso/callback', async (req, res) => {\n  const user = await exchangeCode(req.query.code, req.query.state, req.session);\n  const returnTo = safeReturnPath(req.session.returnTo);\n  req.session.regenerate((err) => {\n    if (err) return res.status(500).end();\n    req.session.userId = user.id;\n    return res.redirect(returnTo);\n  });\n});\n\nmodule.exports = router;\n",
+    "src/lib/redirects.js": "const APP_ORIGIN = 'https://app.acme.example';\nconst ALLOWED_PREFIXES = ['/dashboard', '/projects', '/settings'];\nconst FALLBACK = '/dashboard';\n\nfunction safeReturnPath(raw) {\n  if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\\\')) {\n    return FALLBACK;\n  }\n  const url = new URL(raw, APP_ORIGIN);\n  if (url.origin !== APP_ORIGIN) return FALLBACK;\n  const allowed = ALLOWED_PREFIXES.some((p) => url.pathname === p || url.pathname.startsWith(`${p}/`));\n  return allowed ? `${url.pathname}${url.search}` : FALLBACK;\n}\n\nmodule.exports = { safeReturnPath, ALLOWED_PREFIXES };\n"
+  },
+  "labels": [],
+  "notes": "The return target is reduced to a same-origin path (rejects `//`, backslashes and other\norigins) and must match an allow-listed prefix; it is validated both when stored and when used.",
+  "source": "handcrafted"
+}

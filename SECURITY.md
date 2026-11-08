@@ -1,0 +1,32 @@
+# Security policy
+
+## Reporting a vulnerability
+Please report vulnerabilities privately through
+[GitHub Security Advisories](https://github.com/jaisato/devsecops-pr-review-agents/security/advisories/new).
+Do not open public issues for security problems.
+
+- Acknowledgement within 3 working days, triage within 7 days.
+- Coordinated disclosure: we agree a publication date with you (90 days by default).
+- Actively exploited vulnerabilities are handled under the CRA reporting runbook
+  (`docs/runbooks/incident-response-cra.md`): early warning within 24 hours.
+
+## Scope
+In scope: the GitHub App service, the sandbox runner and images, the container images published to GHCR and this
+repository's code. Particularly interesting: sandbox escapes, prompt injection that changes published reviews,
+webhook or approval spoofing, secret leakage, and audit-log tampering.
+
+Out of scope: findings produced by the reviewer about *your* code (open a normal issue), volumetric DoS, and issues in
+third-party services (report them to the vendor).
+
+## Supported versions
+Only the latest release (`main`) receives security fixes.
+
+## Supply chain
+Images are signed with Sigstore (keyless) and ship SBOMs (CycloneDX) and build-provenance attestations:
+
+```bash
+cosign verify ghcr.io/jaisato/devsecops-pr-review-agents/app:latest \
+  --certificate-identity-regexp 'https://github.com/jaisato/devsecops-pr-review-agents/.github/workflows/release.yml@.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/jaisato/devsecops-pr-review-agents/app:latest --repo jaisato/devsecops-pr-review-agents
+```

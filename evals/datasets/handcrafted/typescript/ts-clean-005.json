@@ -1,0 +1,16 @@
+{
+  "id": "ts-clean-005",
+  "language": "typescript",
+  "kind": "clean",
+  "title": "Enforce note ownership on update and delete",
+  "body": "Fixes an IDOR reported through the bug bounty: notes of other users could be edited by id.",
+  "base_files": {
+    "src/routes/notes.ts": "import { Router } from \"express\";\nimport { requireAuth } from \"../middleware/auth\";\nimport { notes } from \"../repositories/notes\";\n\nexport const notesRouter = Router();\n\nnotesRouter.get(\"/notes\", requireAuth, async (_req, res) => {\n  res.json(await notes.listByOwner(res.locals.claims.sub));\n});\n\nnotesRouter.patch(\"/notes/:id\", requireAuth, async (req, res) => {\n  const note = await notes.findById(req.params.id);\n  if (!note) return res.status(404).end();\n  const updated = await notes.update(note.id, {\n    title: String(req.body.title ?? note.title),\n    body: String(req.body.body ?? note.body),\n  });\n  return res.json(updated);\n});\n\nnotesRouter.delete(\"/notes/:id\", requireAuth, async (req, res) => {\n  const note = await notes.findById(req.params.id);\n  if (!note) return res.status(404).end();\n  await notes.remove(note.id);\n  return res.status(204).end();\n});\n"
+  },
+  "head_files": {
+    "src/routes/notes.ts": "import { Router, type Request, type Response } from \"express\";\nimport { requireAuth } from \"../middleware/auth\";\nimport { notes, type Note } from \"../repositories/notes\";\n\nexport const notesRouter = Router();\n\nasync function loadOwnedNote(req: Request, res: Response): Promise<Note | null> {\n  const note = await notes.findById(req.params.id);\n  if (!note || note.ownerId !== res.locals.claims.sub) {\n    res.status(404).end();\n    return null;\n  }\n  return note;\n}\n\nnotesRouter.get(\"/notes\", requireAuth, async (_req, res) => {\n  res.json(await notes.listByOwner(res.locals.claims.sub));\n});\n\nnotesRouter.patch(\"/notes/:id\", requireAuth, async (req, res) => {\n  const note = await loadOwnedNote(req, res);\n  if (!note) return;\n  const updated = await notes.update(note.id, {\n    title: String(req.body.title ?? note.title),\n    body: String(req.body.body ?? note.body),\n  });\n  res.json(updated);\n});\n\nnotesRouter.delete(\"/notes/:id\", requireAuth, async (req, res) => {\n  const note = await loadOwnedNote(req, res);\n  if (!note) return;\n  await notes.remove(note.id);\n  res.status(204).end();\n});\n"
+  },
+  "labels": [],
+  "notes": "Adds the missing ownership check (404 for foreign notes) to PATCH and DELETE; a security fix with no new issues.",
+  "source": "handcrafted"
+}

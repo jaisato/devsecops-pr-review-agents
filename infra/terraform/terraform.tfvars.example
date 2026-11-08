@@ -1,0 +1,33 @@
+# Copy to terraform.tfvars (git-ignored) and adjust. Never commit real tokens or keys: pass the
+# Hetzner API token through the environment instead:
+#   export TF_VAR_hcloud_token="$(pass show hetzner/prreview-token)"   # or HCLOUD_TOKEN=...
+
+name_prefix = "prreview"
+location    = "nbg1" # nbg1 | fsn1 | hel1 (all eu-central)
+domain      = "prreview.example.com"
+
+# ed25519 only. Tip: ssh_public_key = file("~/.ssh/id_ed25519.pub")
+ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample ops@laptop"
+admin_username = "ops"
+admin_cidrs    = ["203.0.113.10/32", "2001:db8:1234::/48"]
+
+app_server_type    = "cx33" # 4 vCPU / 8 GB
+runner_server_type = "cx23" # 2 vCPU / 4 GB
+image              = "ubuntu-24.04"
+
+enable_backups           = true
+enable_delete_protection = true
+use_primary_ips          = true
+enable_http3             = true
+runner_restrict_egress   = true
+install_coolify          = true
+
+# Hub public key from Beszel's "Add system" dialog; leave empty on the first apply.
+beszel_agent_key = ""
+
+# Optional: let Terraform create the backup bucket (35-day lifecycle). Export the Object Storage
+# credentials as AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY before plan/apply.
+create_backup_bucket    = false
+backup_bucket_name      = "prreview-pg-backups-change-me"
+object_storage_location = "fsn1"
+backup_retention_days   = 35

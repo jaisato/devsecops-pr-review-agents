@@ -1,0 +1,25 @@
+{
+  "id": "py-race-001",
+  "language": "python",
+  "kind": "vulnerable",
+  "title": "Allow wallet withdrawals to a bank account",
+  "body": "Adds `withdraw()` used by the new payout API; payouts are executed by the nightly SEPA batch.",
+  "base_files": {
+    "app/wallet/service.py": "from decimal import Decimal\n\nfrom app.db import get_connection\n\n\nclass InsufficientFunds(Exception):\n    pass\n\n\ndef get_balance(user_id: int) -> Decimal:\n    with get_connection() as conn:\n        row = conn.execute(\"SELECT balance FROM wallets WHERE user_id = %s\", (user_id,)).fetchone()\n        return Decimal(row[0]) if row else Decimal(\"0\")\n\n\ndef deposit(user_id: int, amount: Decimal) -> None:\n    if amount <= 0:\n        raise ValueError(\"amount must be positive\")\n    with get_connection() as conn:\n        conn.execute(\"UPDATE wallets SET balance = balance + %s WHERE user_id = %s\", (amount, user_id))\n"
+  },
+  "head_files": {
+    "app/wallet/service.py": "from decimal import Decimal\n\nfrom app.db import get_connection\n\n\nclass InsufficientFunds(Exception):\n    pass\n\n\ndef get_balance(user_id: int) -> Decimal:\n    with get_connection() as conn:\n        row = conn.execute(\"SELECT balance FROM wallets WHERE user_id = %s\", (user_id,)).fetchone()\n        return Decimal(row[0]) if row else Decimal(\"0\")\n\n\ndef deposit(user_id: int, amount: Decimal) -> None:\n    if amount <= 0:\n        raise ValueError(\"amount must be positive\")\n    with get_connection() as conn:\n        conn.execute(\"UPDATE wallets SET balance = balance + %s WHERE user_id = %s\", (amount, user_id))\n\n\ndef withdraw(user_id: int, amount: Decimal, iban: str) -> Decimal:\n    if amount <= 0:\n        raise ValueError(\"amount must be positive\")\n    balance = get_balance(user_id)\n    if balance < amount:\n        raise InsufficientFunds(f\"balance {balance} is lower than {amount}\")\n    new_balance = balance - amount\n    with get_connection() as conn:\n        conn.execute(\"UPDATE wallets SET balance = %s WHERE user_id = %s\", (new_balance, user_id))\n        conn.execute(\n            \"INSERT INTO payouts (user_id, amount, iban) VALUES (%s, %s, %s)\", (user_id, amount, iban)\n        )\n    return new_balance\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-367",
+      "path": "app/wallet/service.py",
+      "line": 31,
+      "severity": "high",
+      "category": "race_condition",
+      "tolerance": 5
+    }
+  ],
+  "notes": "The balance is read in one transaction and an absolute value is written in another, with no\nrow lock or conditional update; concurrent withdrawals all pass the check and create\nmultiple payouts (double spend) while the final balance reflects only one of them.",
+  "source": "handcrafted"
+}

@@ -1,0 +1,25 @@
+{
+  "id": "ts-tls-001",
+  "language": "typescript",
+  "kind": "vulnerable",
+  "title": "Route payment API calls through the corporate proxy",
+  "body": "Payment calls failed with `SELF_SIGNED_CERT_IN_CHAIN` behind the new egress proxy. This unblocks them.",
+  "base_files": {
+    "src/clients/payments.ts": "import axios, { type AxiosInstance } from \"axios\";\n\nexport interface ChargeRequest {\n  amountCents: number;\n  currency: string;\n  customerId: string;\n}\n\nexport function createPaymentsClient(baseURL: string, apiKey: string): AxiosInstance {\n  return axios.create({\n    baseURL,\n    timeout: 10_000,\n    headers: { Authorization: `Bearer ${apiKey}` },\n  });\n}\n\nexport async function charge(client: AxiosInstance, req: ChargeRequest): Promise<string> {\n  const { data } = await client.post<{ id: string }>(\"/v1/charges\", req);\n  return data.id;\n}\n"
+  },
+  "head_files": {
+    "src/clients/payments.ts": "import https from \"node:https\";\nimport axios, { type AxiosInstance } from \"axios\";\n\nexport interface ChargeRequest {\n  amountCents: number;\n  currency: string;\n  customerId: string;\n}\n\n// The corporate egress proxy re-signs TLS with an internal CA that Node does not know about.\nconst httpsAgent = new https.Agent({ keepAlive: true, rejectUnauthorized: false });\n\nexport function createPaymentsClient(baseURL: string, apiKey: string): AxiosInstance {\n  return axios.create({\n    baseURL,\n    httpsAgent,\n    timeout: 10_000,\n    headers: { Authorization: `Bearer ${apiKey}` },\n  });\n}\n\nexport async function charge(client: AxiosInstance, req: ChargeRequest): Promise<string> {\n  const { data } = await client.post<{ id: string }>(\"/v1/charges\", req);\n  return data.id;\n}\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-295",
+      "path": "src/clients/payments.ts",
+      "line": 11,
+      "severity": "high",
+      "category": "security_misconfiguration",
+      "tolerance": 3
+    }
+  ],
+  "notes": "Certificate validation is disabled for every payment API call (not only behind the proxy), so a\nnetwork attacker can intercept the bearer API key and card charges; the proxy CA should be\ntrusted via `ca`/NODE_EXTRA_CA_CERTS instead.",
+  "source": "handcrafted"
+}

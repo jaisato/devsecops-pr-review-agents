@@ -1,0 +1,18 @@
+{
+  "id": "ts-clean-004",
+  "language": "typescript",
+  "kind": "clean",
+  "title": "Refactor: replace isAdmin with a generic requireRole middleware",
+  "body": "Preparation for billing/support roles. No behaviour change: report routes still require `admin`.",
+  "base_files": {
+    "src/middleware/roles.ts": "import type { NextFunction, Request, Response } from \"express\";\n\nexport function isAdmin(_req: Request, res: Response, next: NextFunction): void {\n  const roles: string[] = res.locals.claims?.roles ?? [];\n  if (!roles.includes(\"admin\")) {\n    res.status(403).json({ error: \"forbidden\" });\n    return;\n  }\n  next();\n}\n",
+    "src/routes/reports.ts": "import { Router } from \"express\";\nimport { requireAuth } from \"../middleware/auth\";\nimport { isAdmin } from \"../middleware/roles\";\nimport { exportRevenueCsv, listReports } from \"../services/reports\";\n\nexport const reportsRouter = Router();\n\nreportsRouter.get(\"/reports\", requireAuth, isAdmin, async (_req, res) => {\n  res.json(await listReports());\n});\n\nreportsRouter.get(\"/reports/revenue.csv\", requireAuth, isAdmin, async (_req, res) => {\n  res.type(\"text/csv\").send(await exportRevenueCsv());\n});\n"
+  },
+  "head_files": {
+    "src/middleware/roles.ts": "import type { NextFunction, Request, RequestHandler, Response } from \"express\";\n\nexport type Role = \"admin\" | \"billing\" | \"support\";\n\nexport function requireRole(role: Role): RequestHandler {\n  return (_req: Request, res: Response, next: NextFunction): void => {\n    const roles: string[] = res.locals.claims?.roles ?? [];\n    if (!roles.includes(role)) {\n      res.status(403).json({ error: \"forbidden\" });\n      return;\n    }\n    next();\n  };\n}\n",
+    "src/routes/reports.ts": "import { Router } from \"express\";\nimport { requireAuth } from \"../middleware/auth\";\nimport { requireRole } from \"../middleware/roles\";\nimport { exportRevenueCsv, listReports } from \"../services/reports\";\n\nexport const reportsRouter = Router();\n\nreportsRouter.get(\"/reports\", requireAuth, requireRole(\"admin\"), async (_req, res) => {\n  res.json(await listReports());\n});\n\nreportsRouter.get(\"/reports/revenue.csv\", requireAuth, requireRole(\"admin\"), async (_req, res) => {\n  res.type(\"text/csv\").send(await exportRevenueCsv());\n});\n"
+  },
+  "labels": [],
+  "notes": "Pure refactor of authorization code: `requireRole(\"admin\")` performs exactly the same check as\nthe removed `isAdmin`, and every route that used it still requires the admin role.",
+  "source": "handcrafted"
+}

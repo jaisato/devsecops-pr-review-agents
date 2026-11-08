@@ -1,0 +1,274 @@
+"""Security agent: parallel (Send fan-out) semantic review per file group."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from langgraph.runtime import Runtime
+from langgraph.types import Send
+
+from prreview.domain.fingerprint import compute_fingerprint, short_id
+from prreview.domain.models import (
+    ChangedSymbol,
+    Evidence,
+    EvidenceKind,
+    ExploitHypothesis,
+    Finding,
+    FindingSource,
+    Location,
+    Severity,
+)
+from prreview.domain.owasp import normalize_cwe, owasp_for_cwes
+from prreview.graph.context import ReviewContext
+from prreview.graph.nodes._common import usage_entry
+from prreview.graph.nodes.evidence_gate import same_location
+from prreview.graph.state import FileGroup, ReviewState, SecurityTask
+from prreview.guardrails.redact import redact_text
+from prreview.guardrails.spotlight import new_nonce, preamble, wrap_untrusted
+from prreview.llm.client import LLMError
+from prreview.llm.prompts import numbered, render
+from prreview.llm.schemas import LLMFinding, SecurityReviewOutput
+from prreview.logging import get_logger
+
+log = get_logger(__name__)
+
+GROUP_CHAR_BUDGET = 28_000
+MAX_FILES_PER_GROUP = 3
+SNAP_DISTANCE = 3
+UNTESTABLE = {"hardcoded_secret", "supply_chain", "security_misconfiguration"}
+
+
+def _file_risk(path: str, state: ReviewState) -> int:
+    risk = state.get("scratchpad", {}).get("risk", {})
+    score = sum(5 for key, value in risk.items() if key.startswith(path + "::") and value.get("risk") == "high")
+    score += sum(2 for key, value in risk.items() if key.startswith(path + "::") and value.get("risk") == "medium")
+    score += sum(3 for h in state.get("hotspots", []) if h.path == path)
+    score += sum(4 for f in state.get("static_findings", []) if f.location.path == path)
+    return score
+
+
+def plan_groups(state: ReviewState, max_groups: int) -> tuple[list[FileGroup], list[str]]:
+    contents = state.get("head_contents", {})
+    files = [f for f in state.get("changed_files", []) if f.reviewable and f.path in contents and f.added_lines]
+    files.sort(key=lambda f: (-_file_risk(f.path, state), f.path))
+    groups: list[FileGroup] = []
+    current: list[str] = []
+    size = 0
+    for f in files:
+        cost = min(len(contents[f.path]), GROUP_CHAR_BUDGET)
+        if current and (len(current) >= MAX_FILES_PER_GROUP or size + cost > GROUP_CHAR_BUDGET):
+            groups.append(FileGroup(group_id=f"g{len(groups) + 1}", paths=current))
+            current, size = [], 0
+        current.append(f.path)
+        size += cost
+    if current:
+        groups.append(FileGroup(group_id=f"g{len(groups) + 1}", paths=current))
+    skipped = [p for g in groups[max_groups:] for p in g.paths]
+    return groups[:max_groups], skipped
+
+
+async def _suppressed(runtime: Runtime[ReviewContext], repo_id: int) -> list[str]:
+    if runtime.store is None:
+        return []
+    items = await runtime.store.asearch(("suppressions", str(repo_id)), limit=50)
+    return [
+        f"{item.value.get('title', '')} ({item.value.get('path', '')}, {item.value.get('cwe', '')})" for item in items
+    ]
+
+
+async def plan_security(state: ReviewState, runtime: Runtime[ReviewContext]) -> dict[str, Any]:
+    if state.get("mode") == "sast_only":
+        return {"security_groups": []}
+    groups, skipped = plan_groups(state, runtime.context.settings.max_security_groups)
+    suppressed = await _suppressed(runtime, state["pr"].repo_id)
+    errors = [f"security_review: {len(skipped)} lower-risk files not reviewed by the LLM (limits)"] if skipped else []
+    return {"security_groups": groups, "errors": errors, "scratchpad": {"suppressed": suppressed}}
+
+
+def route_security(state: ReviewState) -> list[Send] | str:
+    groups = state.get("security_groups", [])
+    if not groups:
+        return "route_tests"
+    contents = state.get("head_contents", {})
+    by_path = {f.path: f for f in state.get("changed_files", [])}
+    sends: list[Send] = []
+    for group in groups:
+        files = []
+        for path in group.paths:
+            changed = by_path[path]
+            files.append(
+                {
+                    "path": path,
+                    "language": changed.language.value if changed.language else "text",
+                    "content": contents[path],
+                    "added_lines": changed.added_lines,
+                    "symbols": [s.model_dump() for s in state.get("changed_symbols", []) if s.path == path],
+                }
+            )
+        task: SecurityTask = {
+            "run_id": state["run_id"],
+            "pr": state["pr"],
+            "mode": state.get("mode", "full"),
+            "group": group,
+            "files": files,
+            "static_findings": [f for f in state.get("static_findings", []) if f.location.path in group.paths],
+            "hotspots": [h for h in state.get("hotspots", []) if h.path in group.paths],
+            "intent": str(state.get("scratchpad", {}).get("intent", "")),
+            "suppressed": list(state.get("scratchpad", {}).get("suppressed", [])),
+        }
+        sends.append(Send("security_review", task))
+    return sends
+
+
+def _symbol_at(symbols: list[ChangedSymbol], line: int) -> ChangedSymbol | None:
+    candidates = [s for s in symbols if s.start_line <= line <= s.end_line and s.kind.value != "module"]
+    return min(candidates, key=lambda s: s.end_line - s.start_line) if candidates else None
+
+
+def convert_finding(
+    raw: LLMFinding, files: dict[str, dict[str, Any]], static_by_id: dict[str, Finding]
+) -> tuple[Finding | None, str | None]:
+    """Deterministic validation of an LLM finding. Returns (finding, rejection_reason)."""
+    file = files.get(raw.path)
+    if file is None:
+        return None, f"unknown path {raw.path!r}"
+    total_lines = file["content"].count("\n") + 1
+    if raw.line > total_lines:
+        return None, f"line {raw.line} beyond end of {raw.path}"
+    changed = set(file["added_lines"])
+    line = raw.line
+    if line not in changed:
+        nearest = min(changed, key=lambda c: abs(c - line), default=None)
+        if nearest is None or abs(nearest - line) > SNAP_DISTANCE:
+            return None, f"{raw.path}:{raw.line} is not on a changed line"
+        line = nearest
+    cwe = normalize_cwe(raw.cwe)
+    if cwe is None:
+        return None, f"invalid CWE {raw.cwe!r}"
+    end_line = raw.end_line if raw.end_line and raw.end_line >= line and raw.end_line - line <= 30 else None
+    probe = Finding(
+        id="probe",
+        source=FindingSource.LLM,
+        tool="probe",
+        title="",
+        description="",
+        severity=Severity.INFO,
+        confidence=0.0,
+        cwe=[cwe],
+        location=Location(path=raw.path, start_line=line, end_line=end_line),
+    )
+    # A confirmation only counts for a static finding at the same place and of the same weakness family.
+    confirmed = [
+        sid for sid in raw.confirms_static_ids if sid in static_by_id and same_location(probe, static_by_id[sid])
+    ]
+    evidence = [Evidence(kind=EvidenceKind.LLM_REASONING, detail=redact_text(raw.exploit_scenario)[:400])]
+    evidence += [
+        Evidence(kind=EvidenceKind.LLM_CONFIRMED_SAST, detail="security agent confirmed static finding", ref=sid)
+        for sid in confirmed
+    ]
+    lines = file["content"].splitlines()
+    snippet = "\n".join(lines[line - 1 : (end_line or line)]) if line - 1 < len(lines) else None
+    finding = Finding(
+        id=f"llm:{short_id(raw.path, line, cwe, raw.title)}",
+        source=FindingSource.LLM,
+        tool="security-agent",
+        rule_id=raw.category,
+        title=raw.title,
+        description=raw.description,
+        severity=Severity(raw.severity),
+        confidence=raw.confidence,
+        cwe=[cwe],
+        owasp=owasp_for_cwes([cwe]),
+        location=Location(path=raw.path, start_line=line, end_line=end_line),
+        snippet=redact_text(snippet) if snippet else None,
+        remediation=raw.remediation,
+        suggestion=raw.suggested_fix
+        if end_line is None or all(n in changed for n in range(line, end_line + 1))
+        else None,
+        evidence=evidence,
+        related_ids=confirmed,
+    )
+    finding.fingerprint = compute_fingerprint(finding)
+    return finding, None
+
+
+async def security_review(task: SecurityTask, runtime: Runtime[ReviewContext]) -> dict[str, Any]:
+    ctx = runtime.context
+    pr = task["pr"]
+    nonce = new_nonce()
+    files = {f["path"]: f for f in task["files"]}
+    rendered = [
+        {
+            "path": f["path"],
+            "language": f["language"],
+            "body": wrap_untrusted("file", numbered(f["content"], focus=set(f["added_lines"]), max_lines=500), nonce),
+        }
+        for f in task["files"]
+    ]
+    try:
+        result = await ctx.llm.structured(
+            task="security_review",
+            tier="strong",
+            system=render("security_review", "system", preamble=preamble(nonce)),
+            user=render(
+                "security_review",
+                "user",
+                repo=pr.full_name,
+                number=pr.number,
+                intent=wrap_untrusted("intent", task["intent"][:600], nonce),
+                suppressed=task["suppressed"][:30],
+                static_findings=task["static_findings"],
+                hotspots=task["hotspots"],
+                files=rendered,
+            ),
+            schema=SecurityReviewOutput,
+            metadata={"run_id": task["run_id"], "agent": "security_review", "group": task["group"].group_id},
+        )
+    except LLMError as exc:
+        log.warning("security_review_failed", group=task["group"].group_id, error=str(exc))
+        return {"errors": [f"security_review[{task['group'].group_id}]: LLM unavailable ({exc.__class__.__name__})"]}
+
+    output: SecurityReviewOutput = result.value
+    static_by_id = {f.id: f for f in task["static_findings"]}
+    static_ids = set(static_by_id)
+    findings: list[Finding] = []
+    hypotheses: list[ExploitHypothesis] = []
+    rejected: list[str] = []
+    for raw in output.findings:
+        finding, reason = convert_finding(raw, files, static_by_id)
+        if finding is None:
+            rejected.append(reason or "invalid")
+            continue
+        findings.append(finding)
+        symbols = [ChangedSymbol.model_validate(s) for s in files[raw.path]["symbols"]]
+        symbol = _symbol_at(symbols, finding.location.start_line)
+        if (
+            raw.testable
+            and symbol is not None
+            and finding.severity.at_least(Severity.MEDIUM)
+            and raw.category not in UNTESTABLE
+        ):
+            hypotheses.append(
+                ExploitHypothesis(
+                    id=f"hyp:{finding.id}",
+                    finding_id=finding.id,
+                    path=raw.path,
+                    symbol=symbol.qualified_name,
+                    cwe=finding.cwe[0],
+                    attack=redact_text(raw.exploit_scenario),
+                    expected_secure_behavior=redact_text(raw.remediation)[:600],
+                )
+            )
+    verdicts = {v.static_id: v.model_dump() for v in output.static_verdicts if v.static_id in static_ids}
+    scratch: dict[str, Any] = {"exploit_hypotheses": [h.id for h in hypotheses]}
+    if output.injection_attempt_detected:
+        scratch["prompt_injection_detected"] = True
+    if rejected:
+        scratch["rejected_llm_findings"] = rejected
+    return {
+        "llm_findings": findings,
+        "hypotheses": hypotheses,
+        "static_verdicts": verdicts,
+        "scratchpad": scratch,
+        "llm_usage": [usage_entry("security_review", result)],
+    }

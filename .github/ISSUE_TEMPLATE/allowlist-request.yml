@@ -1,0 +1,34 @@
+name: Allow-list request
+description: Ask for the public GitHub App to be enabled on your account or organisation.
+title: "[allowlist] "
+labels: ["allowlist"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The app is free and deny-by-default to keep LLM and sandbox costs bounded. Please install it first, then open this request.
+        Reviews are AI-generated; critical findings require maintainer approval before publication.
+  - type: input
+    id: account
+    attributes: {label: GitHub account or organisation, placeholder: my-org}
+    validations: {required: true}
+  - type: input
+    id: repos
+    attributes: {label: Repositories (public repositories get public Langfuse traces), placeholder: my-org/api, my-org/web}
+    validations: {required: true}
+  - type: dropdown
+    id: languages
+    attributes:
+      label: Languages
+      multiple: true
+      options: [Python, JavaScript, TypeScript]
+    validations: {required: true}
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Acknowledgements
+      options:
+        - label: I am a maintainer with write access to these repositories.
+          required: true
+        - label: I understand code from pull requests is executed in an isolated sandbox and sent to an LLM provider (see PRIVACY.md).
+          required: true

@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule: {interval: weekly}
+    groups:
+      langchain: {patterns: ["langchain*", "langgraph*", "langfuse"]}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: docker
+    directories: ["/", "/sandbox_images/tools", "/sandbox_images/python", "/sandbox_images/node"]
+    schedule: {interval: weekly}

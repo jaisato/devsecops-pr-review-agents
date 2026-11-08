@@ -1,0 +1,77 @@
+# Local development stack: Postgres + api + worker + sandbox runner + egress proxy.
+# Usage: cp .env.example .env && make dev   (webhooks via smee: see README)
+name: prreview-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: prreview
+      POSTGRES_PASSWORD: prreview
+      POSTGRES_DB: prreview
+    ports: ["127.0.0.1:55450:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prreview"]
+      interval: 5s
+      retries: 10
+
+  migrate:
+    build: {context: ., target: app}
+    command: ["migrate"]
+    env_file: .env
+    environment:
+      PRREVIEW_DATABASE_URL: postgresql://prreview:prreview@postgres:5432/prreview
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
+
+  api:
+    build: {context: ., target: app}
+    command: ["api"]
+    env_file: .env
+    environment:
+      PRREVIEW_DATABASE_URL: postgresql://prreview:prreview@postgres:5432/prreview
+      PRREVIEW_SANDBOX_URL: http://runner:8081
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  worker:
+    build: {context: ., target: app}
+    command: ["worker", "--concurrency", "2"]
+    env_file: .env
+    environment:
+      PRREVIEW_DATABASE_URL: postgresql://prreview:prreview@postgres:5432/prreview
+      PRREVIEW_SANDBOX_URL: http://runner:8081
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  runner:
+    build: {context: ., target: runner}
+    command: ["runner"]
+    environment:
+      PRREVIEW_SANDBOX_SHARED_SECRET: ${PRREVIEW_SANDBOX_SHARED_SECRET:-change-me-too}
+      PRREVIEW_RUNNER_ALLOW_RUNC: "true"
+      PRREVIEW_RUNNER_IMAGE_TOOLS: prreview/sandbox-tools:dev
+      PRREVIEW_RUNNER_IMAGE_PYTHON: prreview/sandbox-python:dev
+      PRREVIEW_RUNNER_IMAGE_NODE: prreview/sandbox-node:dev
+    user: "10001:${DOCKER_GID:-999}"
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    ports: ["127.0.0.1:8081:8081"]
+
+  egress-proxy:
+    image: ubuntu/squid:6.6-24.04_edge
+    volumes: ["./infra/dev/squid.conf:/etc/squid/squid.conf:ro"]
+    networks:
+      default: {}
+      sandbox-egress:
+        aliases: [egress-proxy]
+
+volumes:
+  pgdata: {}
+
+networks:
+  sandbox-egress:
+    name: prreview-sandbox-egress
+    internal: true

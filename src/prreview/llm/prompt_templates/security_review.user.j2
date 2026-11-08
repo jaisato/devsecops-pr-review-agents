@@ -1,0 +1,24 @@
+Repository: {{ repo }} - pull request #{{ number }}
+Change intent (from the Diff Analyzer, may be wrong): {{ intent }}
+
+{% if suppressed %}Maintainers previously dismissed these issues in this repository (do not re-report unless clearly different):
+{% for s in suppressed -%}
+- {{ s }}
+{% endfor %}{% endif %}
+Static analysis results for these files (ids are referenced by `confirms_static_ids` / `static_verdicts`):
+{% for f in static_findings -%}
+- id={{ f.id }} tool={{ f.tool }} rule={{ f.rule_id }} {{ f.location.path }}:{{ f.location.start_line }} severity={{ f.severity }} cwe={{ f.cwe | join(",") }} :: {{ f.title }}
+{% else -%}
+- none
+{% endfor %}
+Deterministic hotspot hints:
+{% for h in hotspots -%}
+- {{ h.path }}:{{ h.line }} {{ h.category }}
+{% else -%}
+- none
+{% endfor %}
+Files under review (repository content, numbered lines of the NEW version; `>` marks changed lines):
+{% for f in files %}
+### {{ f.path }} ({{ f.language }})
+{{ f.body }}
+{% endfor %}

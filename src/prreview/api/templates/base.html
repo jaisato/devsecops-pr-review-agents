@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}DevSecOps multi-agent PR reviewer{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body>
+<main>
+{% block content %}{% endblock %}
+<footer>
+  AI-generated reviews (EU AI Act Art. 50 disclosure): findings are produced by LLM agents combined with static analysis and sandboxed tests and may be wrong.
+  Critical findings require deterministic evidence and maintainer approval before publication.
+  · <a href="https://github.com/jaisato/devsecops-pr-review-agents">Source code</a>
+  · <a href="https://github.com/jaisato/devsecops-pr-review-agents/blob/main/PRIVACY.md">Privacy</a>
+  · <a href="https://github.com/jaisato/devsecops-pr-review-agents/blob/main/SECURITY.md">Security</a>
+</footer>
+</main>
+</body>
+</html>

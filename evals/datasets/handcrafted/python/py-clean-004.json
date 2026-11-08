@@ -1,0 +1,16 @@
+{
+  "id": "py-clean-004",
+  "language": "python",
+  "kind": "clean",
+  "title": "Let users download their own attachments",
+  "body": "",
+  "base_files": {
+    "app/attachments.py": "from pathlib import Path\n\nfrom flask import Blueprint, current_app, jsonify\nfrom flask_login import current_user, login_required\n\nbp = Blueprint(\"attachments\", __name__, url_prefix=\"/attachments\")\n\n\ndef user_dir(user_id: int) -> Path:\n    return (Path(current_app.config[\"ATTACHMENT_ROOT\"]) / str(int(user_id))).resolve()\n\n\n@bp.get(\"/\")\n@login_required\ndef list_attachments():\n    folder = user_dir(current_user.id)\n    names = sorted(p.name for p in folder.iterdir() if p.is_file()) if folder.is_dir() else []\n    return jsonify(files=names)\n"
+  },
+  "head_files": {
+    "app/attachments.py": "from pathlib import Path\n\nfrom flask import Blueprint, abort, current_app, jsonify, send_file\nfrom flask_login import current_user, login_required\n\nbp = Blueprint(\"attachments\", __name__, url_prefix=\"/attachments\")\n\n\ndef user_dir(user_id: int) -> Path:\n    return (Path(current_app.config[\"ATTACHMENT_ROOT\"]) / str(int(user_id))).resolve()\n\n\n@bp.get(\"/\")\n@login_required\ndef list_attachments():\n    folder = user_dir(current_user.id)\n    names = sorted(p.name for p in folder.iterdir() if p.is_file()) if folder.is_dir() else []\n    return jsonify(files=names)\n\n\n@bp.get(\"/<path:name>\")\n@login_required\ndef download_attachment(name: str):\n    folder = user_dir(current_user.id)\n    target = (folder / name).resolve()\n    if not target.is_relative_to(folder) or not target.is_file():\n        abort(404)\n    return send_file(target, as_attachment=True, download_name=target.name)\n"
+  },
+  "labels": [],
+  "notes": "The requested name is resolved (collapsing `..` and symlinks) and must stay inside the\ncaller's own directory via `is_relative_to`; traversal and cross-user access are blocked.",
+  "source": "handcrafted"
+}

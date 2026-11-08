@@ -1,0 +1,25 @@
+{
+  "id": "ts-authz-001",
+  "language": "typescript",
+  "kind": "vulnerable",
+  "title": "Admin action to deactivate user accounts",
+  "body": "Trust & Safety needs to deactivate abusive accounts from the admin console.",
+  "base_files": {
+    "src/routes/admin.ts": "import { Router } from \"express\";\nimport { requireAuth } from \"../middleware/auth\";\nimport { requireRole } from \"../middleware/roles\";\nimport { listUsers } from \"../services/users\";\n\nexport const adminRouter = Router();\n\nadminRouter.get(\"/admin/users\", requireAuth, requireRole(\"admin\"), async (_req, res) => {\n  res.json(await listUsers());\n});\n"
+  },
+  "head_files": {
+    "src/routes/admin.ts": "import { Router } from \"express\";\nimport { requireAuth } from \"../middleware/auth\";\nimport { requireRole } from \"../middleware/roles\";\nimport { deactivateUser, listUsers } from \"../services/users\";\n\nexport const adminRouter = Router();\n\nadminRouter.get(\"/admin/users\", requireAuth, requireRole(\"admin\"), async (_req, res) => {\n  res.json(await listUsers());\n});\n\nadminRouter.post(\"/admin/users/:id/deactivate\", requireAuth, async (req, res) => {\n  await deactivateUser(req.params.id, {\n    actor: res.locals.claims.sub,\n    reason: String(req.body.reason ?? \"\").slice(0, 200),\n  });\n  res.status(204).end();\n});\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-862",
+      "path": "src/routes/admin.ts",
+      "line": 12,
+      "severity": "high",
+      "category": "broken_access_control",
+      "tolerance": 3
+    }
+  ],
+  "notes": "The new admin route only requires authentication; unlike the existing admin route it lacks\n`requireRole(\"admin\")`, so any logged-in user can deactivate any account, including admins.",
+  "source": "handcrafted"
+}

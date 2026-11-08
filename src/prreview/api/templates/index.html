@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>🛡️ DevSecOps multi-agent PR reviewer</h1>
+<p class="lead">A GitHub App that reviews pull requests with cooperating agents (diff analysis, SAST + LLM security review, test generation executed in a gVisor sandbox) and publishes evidence-gated findings with public agent traces.</p>
+<p>
+  <a class="btn" href="{{ install_url }}">Install the GitHub App</a>
+  <a class="btn secondary" href="{{ allowlist_url }}">Request allowlisting</a>
+</p>
+{% include "_stats.html" %}
+
+{% if evals %}
+<h2>Benchmark (offline evaluation)</h2>
+<table>
+  <tr><th>System</th><th>Precision</th><th>Recall</th><th>F1</th><th>Critical false positives</th></tr>
+  {% for name, m in evals.get("systems", {}).items() %}
+  <tr><td>{{ name }}</td><td>{{ "%.2f"|format(m.precision) }}</td><td>{{ "%.2f"|format(m.recall) }}</td><td>{{ "%.2f"|format(m.f1) }}</td><td>{{ m.critical_false_positives }}</td></tr>
+  {% endfor %}
+</table>
+<p class="lead">Dataset: {{ evals.get("dataset", "n/a") }} · generated {{ evals.get("generated_at", "") }}</p>
+{% endif %}
+
+<h2>Recent public reviews</h2>
+<table>
+  <tr><th>Repository</th><th>PR</th><th>Status</th><th>Findings</th><th>Cost</th><th>Trace</th></tr>
+  {% for r in runs %}
+  <tr>
+    <td>{{ r.repo_full_name }}</td>
+    <td><a href="https://github.com/{{ r.repo_full_name }}/pull/{{ r.pr_number }}">#{{ r.pr_number }}</a></td>
+    <td><a href="/runs/{{ r.id }}">{{ r.status }}</a></td>
+    <td>{% for sev, n in r.counts.items() %}<span class="sev-{{ sev }}">{{ n }} {{ sev }}</span> {% endfor %}</td>
+    <td>${{ "%.4f"|format(r.cost_usd) }}</td>
+    <td>{% if r.trace_url %}<a href="{{ r.trace_url }}">Langfuse</a>{% else %}–{% endif %}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6">No public reviews yet.</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

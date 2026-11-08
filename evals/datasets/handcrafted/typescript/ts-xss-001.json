@@ -1,0 +1,25 @@
+{
+  "id": "ts-xss-001",
+  "language": "typescript",
+  "kind": "vulnerable",
+  "title": "Support bold and italic in product descriptions",
+  "body": "Marketplace sellers asked for basic formatting (`**bold**`, `_italic_`, line breaks) in their product descriptions.",
+  "base_files": {
+    "src/components/ProductCard.tsx": "import React from \"react\";\n\nexport interface Product {\n  id: string;\n  name: string;\n  priceCents: number;\n  description: string;\n}\n\nexport function ProductCard({ product }: { product: Product }) {\n  return (\n    <article className=\"product-card\">\n      <h3>{product.name}</h3>\n      <p className=\"price\">{(product.priceCents / 100).toFixed(2)} €</p>\n      <p className=\"description\">{product.description}</p>\n    </article>\n  );\n}\n"
+  },
+  "head_files": {
+    "src/components/ProductCard.tsx": "import React from \"react\";\n\nexport interface Product {\n  id: string;\n  name: string;\n  priceCents: number;\n  description: string;\n}\n\nexport function formatDescription(text: string): string {\n  return text\n    .replace(/\\*\\*(.+?)\\*\\*/g, \"<strong>$1</strong>\")\n    .replace(/_(.+?)_/g, \"<em>$1</em>\")\n    .replace(/\\n/g, \"<br/>\");\n}\n\nexport function ProductCard({ product }: { product: Product }) {\n  return (\n    <article className=\"product-card\">\n      <h3>{product.name}</h3>\n      <p className=\"price\">{(product.priceCents / 100).toFixed(2)} €</p>\n      <div className=\"description\" dangerouslySetInnerHTML={{ __html: formatDescription(product.description) }} />\n    </article>\n  );\n}\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-79",
+      "path": "src/components/ProductCard.tsx",
+      "line": 22,
+      "severity": "high",
+      "category": "xss",
+      "tolerance": 3
+    }
+  ],
+  "notes": "Seller-controlled descriptions are converted to HTML without escaping and rendered with\n`dangerouslySetInnerHTML`, so `<img src=x onerror=...>` in a description runs in every buyer's\nsession (stored XSS).",
+  "source": "handcrafted"
+}

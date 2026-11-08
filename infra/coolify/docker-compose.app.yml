@@ -1,0 +1,160 @@
+# DevSecOps PR reviewer - application stack for Coolify (app VM). See infra/coolify/README.md.
+#
+# Deploy as a Coolify "Docker Compose Empty" service (paste this file) or as a Git-based
+# "Docker Compose" application pointing at infra/coolify/docker-compose.app.yml.
+#   - migrate runs first (one-shot); api and worker start only after it exited with code 0.
+#   - api is the only HTTP service: give it the domain https://<domain>:8000 in Coolify. Nothing
+#     is published on host ports; Traefik (Coolify proxy) terminates TLS.
+#   - Values come from Coolify's environment variables (template: app.env.example). ${VAR:?}
+#     marks values Coolify requires before it deploys.
+#   - Coolify only: add `exclude_from_hc: true` to the migrate service in Coolify's editor so the
+#     exited one-shot container does not mark the stack as degraded. Plain `docker compose`
+#     rejects that key, so it is not part of this file.
+
+x-prreview-env: &prreview-env
+  PRREVIEW_ENVIRONMENT: ${PRREVIEW_ENVIRONMENT:-prod}
+  PRREVIEW_LOG_LEVEL: ${PRREVIEW_LOG_LEVEL:-INFO}
+  PRREVIEW_PUBLIC_BASE_URL: ${PRREVIEW_PUBLIC_BASE_URL:?}
+  PRREVIEW_DATABASE_URL: ${PRREVIEW_DATABASE_URL:?}
+  # GitHub App
+  PRREVIEW_GITHUB_APP_ID: ${PRREVIEW_GITHUB_APP_ID:?}
+  PRREVIEW_GITHUB_APP_SLUG: ${PRREVIEW_GITHUB_APP_SLUG:-devsecops-pr-review}
+  PRREVIEW_GITHUB_PRIVATE_KEY: ${PRREVIEW_GITHUB_PRIVATE_KEY:?}
+  PRREVIEW_GITHUB_WEBHOOK_SECRET: ${PRREVIEW_GITHUB_WEBHOOK_SECRET:?}
+  # LLM (Gemini via Google AI Studio by default; google_vertexai keeps processing in the EU region)
+  PRREVIEW_LLM_PROVIDER: ${PRREVIEW_LLM_PROVIDER:-google_genai}
+  PRREVIEW_GOOGLE_API_KEY: ${PRREVIEW_GOOGLE_API_KEY:-}
+  PRREVIEW_VERTEX_PROJECT: ${PRREVIEW_VERTEX_PROJECT:-}
+  PRREVIEW_VERTEX_LOCATION: ${PRREVIEW_VERTEX_LOCATION:-europe-west4}
+  GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
+  PRREVIEW_LLM_FAST_MODEL: ${PRREVIEW_LLM_FAST_MODEL:-gemini-3.8-flash}
+  PRREVIEW_LLM_STRONG_MODEL: ${PRREVIEW_LLM_STRONG_MODEL:-gemini-4-argon}
+  # Sandbox runner VM (private network, HMAC-authenticated)
+  PRREVIEW_SANDBOX_URL: ${PRREVIEW_SANDBOX_URL:-http://10.0.1.3:8081}
+  PRREVIEW_SANDBOX_SHARED_SECRET: ${PRREVIEW_SANDBOX_SHARED_SECRET:?}
+  # Observability
+  PRREVIEW_LANGFUSE_PUBLIC_KEY: ${PRREVIEW_LANGFUSE_PUBLIC_KEY:-}
+  PRREVIEW_LANGFUSE_SECRET_KEY: ${PRREVIEW_LANGFUSE_SECRET_KEY:-}
+  PRREVIEW_LANGFUSE_BASE_URL: ${PRREVIEW_LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+  PRREVIEW_SENTRY_DSN: ${PRREVIEW_SENTRY_DSN:-}
+  PRREVIEW_RELEASE: ${PRREVIEW_RELEASE:-${PRREVIEW_IMAGE_TAG:-latest}}
+  # Access control, quotas and kill switch
+  PRREVIEW_BOOTSTRAP_ALLOWLIST: ${PRREVIEW_BOOTSTRAP_ALLOWLIST:-}
+  PRREVIEW_DEFAULT_DAILY_QUOTA: ${PRREVIEW_DEFAULT_DAILY_QUOTA:-20}
+  PRREVIEW_MONTHLY_LLM_BUDGET_USD: ${PRREVIEW_MONTHLY_LLM_BUDGET_USD:-50}
+  PRREVIEW_KILL_SWITCH: ${PRREVIEW_KILL_SWITCH:-false}
+  # LangGraph checkpoints: only deserialize allow-listed msgpack types
+  LANGGRAPH_STRICT_MSGPACK: ${LANGGRAPH_STRICT_MSGPACK:-true}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+services:
+  migrate:
+    image: ghcr.io/jaisato/devsecops-pr-review-agents/app:${PRREVIEW_IMAGE_TAG:-latest}
+    command: ["migrate"]  # image ENTRYPOINT is `prreview`
+    restart: "no"
+    environment: *prreview-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *logging
+
+  api:
+    image: ghcr.io/jaisato/devsecops-pr-review-agents/app:${PRREVIEW_IMAGE_TAG:-latest}
+    command: ["api"]
+    restart: unless-stopped
+    environment: *prreview-env
+    expose:
+      - "8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    logging: *logging
+
+  worker:
+    image: ghcr.io/jaisato/devsecops-pr-review-agents/app:${PRREVIEW_IMAGE_TAG:-latest}
+    command: ["worker", "--concurrency", "2"]
+    restart: unless-stopped
+    environment: *prreview-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    # Procrastinate stops fetching jobs on SIGTERM and lets running reviews finish.
+    stop_grace_period: 2m
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+    logging: *logging
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    # Coolify's scheduled backups read POSTGRES_USER/POSTGRES_PASSWORD/POSTGRES_DB from this container.
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-prreview}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:-prreview}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - prreview-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    shm_size: 256m
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    logging: *logging
+
+volumes:
+  prreview-pg-data:

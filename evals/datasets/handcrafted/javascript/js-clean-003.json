@@ -1,0 +1,16 @@
+{
+  "id": "js-clean-003",
+  "language": "javascript",
+  "kind": "clean",
+  "title": "Render search suggestions dropdown",
+  "body": "Builds the suggestion list in one `innerHTML` write instead of N DOM inserts (noticeably faster on low-end phones).",
+  "base_files": {
+    "public/js/suggestions.js": "export function clearSuggestions(list) {\n  while (list.firstChild) list.removeChild(list.firstChild);\n}\n\nexport function hideSuggestions(list) {\n  clearSuggestions(list);\n  list.hidden = true;\n}\n"
+  },
+  "head_files": {
+    "public/js/suggestions.js": "const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' };\n\nexport function escapeHtml(value) {\n  return String(value).replace(/[&<>\"']/g, (ch) => ESCAPES[ch]);\n}\n\nexport function clearSuggestions(list) {\n  while (list.firstChild) list.removeChild(list.firstChild);\n}\n\nexport function hideSuggestions(list) {\n  clearSuggestions(list);\n  list.hidden = true;\n}\n\nexport function renderSuggestions(list, items, query) {\n  list.innerHTML = items\n    .map((item) => `<li role=\"option\" data-id=\"${escapeHtml(item.id)}\">${escapeHtml(item.label)}</li>`)\n    .join('');\n  list.setAttribute('aria-label', `Suggestions for ${query}`);\n  list.hidden = items.length === 0;\n}\n"
+  },
+  "labels": [],
+  "notes": "Every interpolated value is HTML-escaped (including quotes, so the double-quoted attribute is\nsafe) and the query is only set through `setAttribute`; the `innerHTML` use is not XSS.",
+  "source": "handcrafted"
+}

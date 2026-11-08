@@ -1,0 +1,16 @@
+{
+  "id": "py-clean-005",
+  "language": "python",
+  "kind": "clean",
+  "title": "Migrate password hashing to Argon2id",
+  "body": "New passwords are hashed with Argon2id. Legacy salted SHA-256 hashes still verify and are\nre-hashed on the next successful login via `needs_rehash()`.",
+  "base_files": {
+    "app/accounts/security.py": "import hashlib\nimport hmac\nimport secrets\n\n\ndef hash_password(password: str) -> str:\n    salt = secrets.token_hex(8)\n    digest = hashlib.sha256((salt + password).encode()).hexdigest()\n    return f\"{salt}${digest}\"\n\n\ndef verify_password(password: str, stored: str) -> bool:\n    salt, digest = stored.split(\"$\", 1)\n    candidate = hashlib.sha256((salt + password).encode()).hexdigest()\n    return hmac.compare_digest(candidate, digest)\n"
+  },
+  "head_files": {
+    "app/accounts/security.py": "import hashlib\nimport hmac\n\nfrom argon2 import PasswordHasher\nfrom argon2.exceptions import InvalidHashError, VerificationError\n\n_hasher = PasswordHasher(time_cost=3, memory_cost=64 * 1024, parallelism=2)\n\n\ndef hash_password(password: str) -> str:\n    return _hasher.hash(password)\n\n\ndef _verify_legacy_sha256(password: str, stored: str) -> bool:\n    salt, digest = stored.split(\"$\", 1)\n    candidate = hashlib.sha256((salt + password).encode()).hexdigest()\n    return hmac.compare_digest(candidate, digest)\n\n\ndef verify_password(password: str, stored: str) -> bool:\n    if not stored.startswith(\"$argon2\"):\n        return _verify_legacy_sha256(password, stored)\n    try:\n        return _hasher.verify(stored, password)\n    except (VerificationError, InvalidHashError):\n        return False\n\n\ndef needs_rehash(stored: str) -> bool:\n    \"\"\"Legacy hashes are upgraded to Argon2id on the next successful login.\"\"\"\n    return not stored.startswith(\"$argon2\") or _hasher.check_needs_rehash(stored)\n"
+  },
+  "labels": [],
+  "notes": "Security improvement: Argon2id for new hashes; the remaining SHA-256 code only verifies\npre-existing hashes during the migration and uses a constant-time comparison.",
+  "source": "handcrafted"
+}

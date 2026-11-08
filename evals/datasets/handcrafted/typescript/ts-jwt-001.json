@@ -1,0 +1,25 @@
+{
+  "id": "ts-jwt-001",
+  "language": "typescript",
+  "kind": "vulnerable",
+  "title": "Accept access tokens issued by the new identity provider",
+  "body": "During the IdP migration both token types must work. Tokens from the new IdP are recognised by\ntheir issuer; legacy HS256 tokens keep using the shared secret.",
+  "base_files": {
+    "src/middleware/auth.ts": "import type { NextFunction, Request, Response } from \"express\";\nimport jwt from \"jsonwebtoken\";\n\nconst JWT_SECRET = process.env.JWT_SECRET ?? \"\";\n\nexport interface AuthClaims {\n  sub: string;\n  roles: string[];\n}\n\nexport function requireAuth(req: Request, res: Response, next: NextFunction): void {\n  const header = req.headers.authorization ?? \"\";\n  const token = header.startsWith(\"Bearer \") ? header.slice(7) : \"\";\n  try {\n    res.locals.claims = jwt.verify(token, JWT_SECRET, { algorithms: [\"HS256\"] }) as AuthClaims;\n    next();\n  } catch {\n    res.status(401).json({ error: \"invalid token\" });\n  }\n}\n"
+  },
+  "head_files": {
+    "src/middleware/auth.ts": "import type { NextFunction, Request, Response } from \"express\";\nimport jwt from \"jsonwebtoken\";\n\nconst JWT_SECRET = process.env.JWT_SECRET ?? \"\";\nconst IDP_ISSUER = \"https://idp.acme.example\";\n\nexport interface AuthClaims {\n  sub: string;\n  roles: string[];\n  iss?: string;\n}\n\nexport function requireAuth(req: Request, res: Response, next: NextFunction): void {\n  const header = req.headers.authorization ?? \"\";\n  const token = header.startsWith(\"Bearer \") ? header.slice(7) : \"\";\n  try {\n    const unverified = jwt.decode(token) as AuthClaims | null;\n    if (unverified?.iss === IDP_ISSUER) {\n      // IdP tokens are RS256 and were already validated by the API gateway.\n      res.locals.claims = unverified;\n    } else {\n      res.locals.claims = jwt.verify(token, JWT_SECRET, { algorithms: [\"HS256\"] }) as AuthClaims;\n    }\n    next();\n  } catch {\n    res.status(401).json({ error: \"invalid token\" });\n  }\n}\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-347",
+      "path": "src/middleware/auth.ts",
+      "line": 17,
+      "severity": "critical",
+      "category": "authentication",
+      "tolerance": 3
+    }
+  ],
+  "notes": "Tokens whose unverified `iss` claim equals the IdP are accepted after `jwt.decode`, which does\nnot check the signature; anyone can mint a token with arbitrary `sub`/`roles` (full auth bypass).\nThe service is reachable without the gateway, and nothing here enforces that path.",
+  "source": "handcrafted"
+}

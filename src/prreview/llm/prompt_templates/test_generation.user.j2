@@ -1,0 +1,23 @@
+Target: {{ path }}::{{ symbol }} ({{ kind }}, {{ change }})
+Signature: {{ signature }}
+Import hint: {{ import_hint }}
+Test file path: {{ test_path }}
+{% if hypothesis %}
+Security hypothesis to demonstrate (from the Security agent):
+- CWE: {{ hypothesis.cwe }}
+- Attack: {{ hypothesis.attack }}
+- Expected secure behaviour: {{ hypothesis.expected_secure_behavior }}
+{% endif %}
+Source of the target (repository content):
+{{ source }}
+{% if example %}
+Existing test in this repository, for conventions only (repository content):
+{{ example }}
+{% endif %}
+{% if previous %}
+Your previous attempt failed in the sandbox. Fix the TEST (not the product code). Previous test:
+{{ previous }}
+
+Sandbox output:
+{{ failure }}
+{% endif %}

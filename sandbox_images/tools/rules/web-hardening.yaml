@@ -1,0 +1,48 @@
+rules:
+  - id: prreview.python.requests-verify-disabled
+    languages: [python]
+    severity: ERROR
+    message: TLS certificate verification is disabled; traffic can be intercepted (MITM).
+    metadata:
+      category: security
+      cwe: ["CWE-295: Improper Certificate Validation"]
+      confidence: HIGH
+    pattern-either:
+      - pattern: requests.$M(..., verify=False, ...)
+      - pattern: httpx.$M(..., verify=False, ...)
+      - pattern: httpx.Client(..., verify=False, ...)
+      - pattern: httpx.AsyncClient(..., verify=False, ...)
+  - id: prreview.js.tls-reject-unauthorized-false
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: TLS certificate verification is disabled (rejectUnauthorized false).
+    metadata:
+      category: security
+      cwe: ["CWE-295: Improper Certificate Validation"]
+      confidence: HIGH
+    pattern-either:
+      - pattern: |
+          {..., rejectUnauthorized: false, ...}
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+  - id: prreview.js.jwt-decode-without-verify
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: jwt.decode() does not verify the signature; use jwt.verify() with a pinned algorithm.
+    metadata:
+      category: security
+      cwe: ["CWE-347: Improper Verification of Cryptographic Signature"]
+      confidence: MEDIUM
+    pattern: jwt.decode(...)
+  - id: prreview.python.jwt-decode-without-verify
+    languages: [python]
+    severity: ERROR
+    message: JWT signature verification is disabled.
+    metadata:
+      category: security
+      cwe: ["CWE-347: Improper Verification of Cryptographic Signature"]
+      confidence: HIGH
+    pattern-either:
+      - pattern: |
+          jwt.decode(..., options={..., "verify_signature": False, ...}, ...)
+      - pattern: |
+          jwt.decode(..., verify=False, ...)
