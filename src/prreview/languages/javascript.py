@@ -157,7 +157,12 @@ class JavaScriptAdapter:
                 pkg = json.loads(repo.manifests["package.json"])
             except json.JSONDecodeError:
                 pkg = {}
-        deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+        deps: dict = {}
+        # package.json comes from the pull request: tolerate any JSON shape instead of failing the review.
+        for section in ("dependencies", "devDependencies"):
+            value = pkg.get(section) if isinstance(pkg, dict) else None
+            if isinstance(value, dict):
+                deps.update(value)
         if "vitest" in deps:
             name = "vitest"
         elif "jest" in deps or "ts-jest" in deps:

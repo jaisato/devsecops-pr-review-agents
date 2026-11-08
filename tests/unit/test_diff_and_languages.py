@@ -140,3 +140,11 @@ def test_hotspots_flag_risky_sinks():
     cats = {(h.line, h.category.value) for h in found}
     assert (1, "sql") in cats and (3, "deserialization") in cats
     assert not any(h.line == 2 for h in found)
+
+
+@pytest.mark.parametrize("manifest", ["[]", '{"dependencies": null}', '{"devDependencies": ["jest"]}', "not json"])
+def test_javascript_framework_detection_tolerates_any_package_json_shape(manifest):
+    from prreview.languages.base import RepoSnapshotInfo
+
+    repo = RepoSnapshotInfo(paths=["package.json", "src/a.js"], manifests={"package.json": manifest})
+    assert adapter_for(Language.JAVASCRIPT).detect_framework(repo).name == "node-test"
