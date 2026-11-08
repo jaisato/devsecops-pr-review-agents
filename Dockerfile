@@ -2,7 +2,7 @@
 # Multi-stage build: dependencies are resolved from uv.lock (reproducible), the runtime image
 # contains only the virtualenv, runs as a non-root user and has no build tooling.
 
-FROM python:3.12-slim-bookworm AS base
+FROM python:3.15-slim-bookworm AS base
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 
 FROM base AS builder
