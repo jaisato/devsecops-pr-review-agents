@@ -48,6 +48,9 @@ services:
     command: ["migrate"]  # image ENTRYPOINT is `prreview`
     restart: "no"
     environment: *env-common
+    # The image HEALTHCHECK probes the api on :8000, which this one-shot container never serves.
+    healthcheck:
+      disable: true
     depends_on:
       postgres:
         condition: service_healthy
@@ -120,6 +123,10 @@ services:
       PRREVIEW_LANGFUSE_PUBLIC_KEY: ${PRREVIEW_LANGFUSE_PUBLIC_KEY:-}
       PRREVIEW_LANGFUSE_SECRET_KEY: ${PRREVIEW_LANGFUSE_SECRET_KEY:-}
       PRREVIEW_LANGFUSE_BASE_URL: ${PRREVIEW_LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+    # The image HEALTHCHECK probes the api on :8000; the worker has no HTTP listener and Docker
+    # restarts it when the process exits.
+    healthcheck:
+      disable: true
     depends_on:
       migrate:
         condition: service_completed_successfully
