@@ -68,6 +68,13 @@ class JobResponse(BaseModel):
     duration_s: float = 0.0
 
 
+def job_budget_s(spec: StaticScanSpec | TestRunSpec) -> int:
+    """Longest time the runner may spend executing this job (container timeouts), queueing excluded."""
+    if isinstance(spec, StaticScanSpec):
+        return spec.timeout_s
+    return (spec.install_timeout_s if spec.install else 0) + spec.test_timeout_s
+
+
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

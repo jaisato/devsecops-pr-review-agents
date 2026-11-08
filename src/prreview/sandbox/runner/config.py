@@ -32,3 +32,7 @@ class RunnerSettings(BaseSettings):
     pids_limit: int = 512
     work_uid: int = 10001
     max_report_bytes: int = 5 * 1024 * 1024
+    # Per-job workspace (/work) on a size- and inode-capped tmpfs volume, so a job can never fill the host
+    # disk. Its pages are RAM: budget max_concurrency x (memory + workspace_size) + ~1 GiB for the host.
+    workspace_size: str = Field(default="1536m", pattern=r"^[1-9][0-9]*[kmg]?$")
+    workspace_inodes: int = Field(default=250_000, ge=1_000)

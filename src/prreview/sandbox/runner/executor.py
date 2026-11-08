@@ -1,4 +1,4 @@
-"""Docker/gVisor executor: one throw-away volume and hardened containers per job."""
+"""Docker/gVisor executor: one throw-away, capped workspace and hardened containers per job."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any
 
 from prreview.domain.models import SandboxRun
 from prreview.logging import get_logger
-from prreview.sandbox.protocol import JobRequest, JobResponse, StaticScanSpec, TestRunSpec, ToolOutput
+from prreview.sandbox.protocol import JobRequest, JobResponse, StaticScanSpec, TestRunSpec, ToolOutput, job_budget_s
 from prreview.sandbox.runner import reports
 from prreview.sandbox.runner.archive import ArchiveError, read_regular_file, repack, safe_relpath
 from prreview.sandbox.runner.config import RunnerSettings
@@ -19,6 +19,9 @@ from prreview.sandbox.runner.config import RunnerSettings
 log = get_logger(__name__)
 LABEL = "prreview.sandbox"
 STATIC_TOOLS = ("bandit", "opengrep", "gitleaks")
+# Docker unmounts a tmpfs volume, discarding its content, as soon as no running container uses it: the
+# helper container keeps the workspace mounted for the whole job.
+HELPER_LIFETIME_MARGIN_S = 900
 
 
 @dataclass
@@ -65,10 +68,10 @@ class DockerExecutor:
                 job_id=request.job_id, status="rejected", error=str(exc), duration_s=time.monotonic() - started
             )
 
-        volume = self.client.volumes.create(name=f"sbx-{request.job_id}"[:60], labels={LABEL: "1"})
-        helper = None
+        volume = helper = None
         try:
-            helper = self._helper(request.job_id, volume.name)
+            volume = self._workspace(request.job_id)
+            helper = self._helper(request.job_id, volume.name, lifetime_s=job_budget_s(spec) + HELPER_LIFETIME_MARGIN_S)
             helper.put_archive("/work", payload)
             if isinstance(spec, StaticScanSpec):
                 static = self._static_scan(request.job_id, spec, volume.name, helper)
@@ -127,16 +130,53 @@ class DockerExecutor:
             "detach": True,
         }
 
-    def _helper(self, job_id: str, volume: str) -> Any:
-        """A never-started container used only to copy files in and out of the volume."""
-        return self.client.containers.create(
-            self.settings.image_tools,
-            command=["true"],
-            network_mode="none",
-            volumes={volume: {"bind": "/work", "mode": "rw"}},
-            labels={LABEL: "1", "prreview.job": job_id},
-            name=f"sbx-helper-{job_id}"[:60],
+    def _workspace(self, job_id: str) -> Any:
+        """A tmpfs volume capped in bytes and inodes: a job can fill its workspace, never the host disk."""
+        s = self.settings
+        options = (
+            f"size={s.workspace_size},nr_inodes={s.workspace_inodes},uid={s.work_uid},gid={s.work_uid},"
+            "mode=0755,nosuid,nodev"
         )
+        return self.client.volumes.create(
+            name=f"sbx-{job_id}"[:60],
+            driver="local",
+            driver_opts={"type": "tmpfs", "device": "tmpfs", "o": options},
+            labels={LABEL: "1"},
+        )
+
+    def _helper(self, job_id: str, volume: str, lifetime_s: int) -> Any:
+        """Keeps the workspace mounted and copies files in and out of it; runs nothing but ``sleep``."""
+        options = {
+            **self._hardening(volume),
+            "mem_limit": "128m",
+            "memswap_limit": "128m",
+            "nano_cpus": int(0.25e9),
+            "pids_limit": 16,
+            "working_dir": "/work",
+            "labels": {LABEL: "1", "prreview.job": job_id},
+        }
+        return self.client.containers.run(
+            self.settings.image_tools,
+            command=["sleep", str(lifetime_s)],
+            network_mode="none",
+            name=f"sbx-helper-{job_id}"[:60],
+            **options,
+        )
+
+    def _workspace_full(self, helper: Any) -> str | None:
+        """Explain a failure caused by the workspace quota (bytes or inodes), if that is what happened."""
+        try:
+            result = helper.exec_run(["stat", "-f", "-c", "%S %b %a %c %d", "/work"])
+            if result.exit_code != 0:
+                return None
+            block, blocks, available, inodes, free_inodes = (int(x) for x in result.output.decode().split())
+        except Exception:
+            return None
+        if available * block < max(1 << 20, blocks * block // 200):
+            return f"workspace full: the job used its whole {self.settings.workspace_size} disk quota"
+        if inodes and free_inodes < max(16, inodes // 200):
+            return f"workspace full: the job used all {inodes} files of its disk quota"
+        return None
 
     def _run(
         self, image: str, command: list[str], *, volume: str, network: str, env: dict[str, str], timeout: int, name: str
@@ -255,6 +295,7 @@ class DockerExecutor:
                     timed_out=install.timed_out,
                     log_tail=logs[-6000:],
                     duration_s=install.duration_s,
+                    error=self._workspace_full(helper),
                 )
         test_files = [safe_relpath(p) for p in spec.test_files]
         run = self._run(
@@ -300,12 +341,14 @@ class DockerExecutor:
             changed_line_coverage=coverage,
             log_tail=logs[-6000:],
             duration_s=run.duration_s,
-            error="killed (memory limit)" if run.exit_code == 137 and not run.timed_out else None,
+            error=("killed (memory limit)" if run.exit_code == 137 and not run.timed_out else None)
+            or self._workspace_full(helper),
         )
 
     def _cleanup(self, helper: Any, volume: Any) -> None:
         if helper is not None:
             with contextlib.suppress(Exception):
                 helper.remove(force=True)
-        with contextlib.suppress(Exception):
-            volume.remove(force=True)
+        if volume is not None:
+            with contextlib.suppress(Exception):
+                volume.remove(force=True)

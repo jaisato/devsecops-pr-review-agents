@@ -37,15 +37,26 @@ def _images_available() -> bool:
     return True
 
 
-@pytest.fixture(scope="module")
-def executor():
+def _executor(**overrides):
     if not _images_available():
         pytest.skip("sandbox images not built (make sandbox-images)")
     from prreview.sandbox.runner.executor import DockerExecutor
 
     runtime = os.environ.get("PRREVIEW_RUNNER_RUNTIME", "runsc")
-    settings = RunnerSettings(_env_file=None, runtime=runtime, allow_runc=True, memory="512m", pids_limit=128, **IMAGES)  # type: ignore[call-arg]
+    options = {"memory": "512m", "pids_limit": 128, **IMAGES, **overrides}
+    settings = RunnerSettings(_env_file=None, runtime=runtime, allow_runc=True, **options)  # type: ignore[call-arg]
     return DockerExecutor(settings)
+
+
+@pytest.fixture(scope="module")
+def executor():
+    return _executor()
+
+
+@pytest.fixture(scope="module")
+def capped():
+    """A deliberately tiny workspace quota for the disk-filling abuse cases."""
+    return _executor(workspace_size="64m", workspace_inodes=4000)
 
 
 def _run_python(executor, files: dict[str, str], tests: dict[str, str], job: str):
@@ -232,6 +243,81 @@ def test_oom_of_the_whole_test_process_is_reported_as_environment(executor):
         content="",
     )
     assert judge_deterministically(test, run).verdict == "environment"
+
+
+DISK_FILL = """
+import errno, os, shutil
+
+QUOTA = 64 * 1024 * 1024
+
+def _fill(path):
+    written = 0
+    try:
+        with open(path, "wb") as handle:
+            while written < 16 * QUOTA:
+                handle.write(b"x" * (1024 * 1024))
+                handle.flush()
+                written += 1024 * 1024
+    except OSError as exc:
+        return written, exc.errno
+    return written, None
+
+def test_workspace_bytes_are_capped():
+    written, error = _fill("/work/fill.bin")
+    os.remove("/work/fill.bin")
+    assert error == errno.ENOSPC and written <= QUOTA
+
+def test_workspace_inodes_are_capped():
+    os.makedirs("/work/many")
+    created, error = 0, None
+    try:
+        for i in range(100_000):
+            open(f"/work/many/{i}", "w").close()
+            created += 1
+    except OSError as exc:
+        error = exc.errno
+    shutil.rmtree("/work/many")
+    assert error == errno.ENOSPC and created <= 4000
+"""
+
+
+def test_disk_filling_is_contained_by_the_workspace_quota(capped):
+    files = {"app/__init__.py": "", "app/calc.py": "def add(a, b):\n    total = a + b\n    return total\n"}
+    run = _run_python(capped, files, {"tests/ai_generated/test_ai_disk.py": DISK_FILL}, "disk-0001").tests
+    assert run is not None
+    assert {c.test_id.split("::")[-1]: c.outcome.value for c in run.cases} == {
+        "test_workspace_bytes_are_capped": "passed",
+        "test_workspace_inodes_are_capped": "passed",
+    }, run.log_tail
+    assert run.error is None
+
+
+def test_a_full_workspace_is_reported_as_environment(capped):
+    from prreview.domain.models import GeneratedTest, Language, TestPurpose
+    from prreview.graph.nodes.sandbox_executor import judge_deterministically
+
+    files = {"app/__init__.py": "", "app/calc.py": "def add(a, b):\n    total = a + b\n    return total\n"}
+    fill = {
+        "tests/ai_generated/test_ai_fill.py": (
+            "def test_fill():\n"
+            "    with open('/work/fill.bin', 'wb') as handle:\n"
+            "        while True:\n"
+            "            handle.write(b'x' * 1048576)\n"
+        )
+    }
+    run = _run_python(capped, files, fill, "disk-0002").tests
+    assert run is not None and run.error is not None and run.error.startswith("workspace full"), run.log_tail
+    test = GeneratedTest(
+        id="t",
+        path=next(iter(fill)),
+        language=Language.PYTHON,
+        framework="pytest",
+        purpose=TestPurpose.FUNCTIONAL,
+        target_symbol="app/calc.py::add",
+        content="",
+    )
+    verdict = judge_deterministically(test, run)
+    assert verdict is not None and verdict.verdict == "environment"
 
 
 def test_only_the_tests_own_failed_checks_are_assertions(executor):
