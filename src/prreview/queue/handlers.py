@@ -8,9 +8,11 @@ from typing import Any, Protocol
 from prreview.domain.models import PullRequestRef
 from prreview.github.commands import APPROVAL_ACTION, CHECK_ACTION, HELP, Command, parse_command
 from prreview.github.gateway import WRITE_ROLES
+from prreview.graph.context import ReviewContext
 from prreview.graph.runner import StaleApprovalError, resume_review, run_review
 from prreview.graph.state import ApprovalDecision
 from prreview.guardrails.sanitize import sanitize_markdown
+from prreview.llm.client import CostMeter
 from prreview.logging import get_logger
 from prreview.persistence import repository as repo
 from prreview.persistence.audit import append_audit
@@ -18,7 +20,14 @@ from prreview.persistence.models import ReviewRun
 from prreview.queue.resources import Resources
 
 log = get_logger(__name__)
-PURGE_STATUSES = {"completed", "skipped", "discarded", "superseded"}
+PURGE_STATUSES = {"completed", "skipped", "discarded", "superseded", "failed", "expired"}
+
+
+async def delete_checkpoints(checkpointer: Any, run_id: str) -> None:
+    try:
+        await checkpointer.adelete_thread(run_id)
+    except Exception as exc:
+        log.warning("checkpoint_purge_failed", run_id=run_id, error=str(exc)[:200])
 
 
 async def purge_checkpoints(res: Resources, run_id: str, state: dict[str, Any]) -> None:
@@ -27,10 +36,7 @@ async def purge_checkpoints(res: Resources, run_id: str, state: dict[str, Any]) 
     Findings, the run summary and the audit log are kept in their own tables.
     """
     if state.get("status") in PURGE_STATUSES and not state.get("__interrupt__"):
-        try:
-            await res.graph.checkpointer.adelete_thread(run_id)
-        except Exception as exc:
-            log.warning("checkpoint_purge_failed", run_id=run_id, error=str(exc)[:200])
+        await delete_checkpoints(res.graph.checkpointer, run_id)
 
 
 class Enqueuer(Protocol):
@@ -51,14 +57,47 @@ class Enqueuer(Protocol):
     async def resume(self, **kwargs: Any) -> None: ...
 
 
-def _usage_totals(state: dict[str, Any]) -> dict[str, Any]:
-    usage = state.get("llm_usage", []) or []
+def meter_usage(meter: CostMeter) -> dict[str, Any]:
+    """Every metered LLM call of this phase, including retried and failed attempts (the state only has winners)."""
+    entries = [
+        {
+            "task": task,
+            "model": usage.model,
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "cost_usd": round(usage.cost_usd, 6),
+            "latency_s": round(usage.latency_s, 3),
+        }
+        for task, usage in meter.calls
+    ]
+    input_tokens, output_tokens = meter.total_tokens
     return {
-        "cost_usd": round(sum(u.get("cost_usd", 0.0) for u in usage), 6),
-        "input_tokens": sum(int(u.get("input_tokens", 0)) for u in usage),
-        "output_tokens": sum(int(u.get("output_tokens", 0)) for u in usage),
-        "usage": usage,
+        "cost_usd": meter.total_cost,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "usage": entries,
     }
+
+
+async def _settle(
+    res: Resources,
+    ctx: ReviewContext,
+    run_id: str,
+    result: dict[str, Any] | None,
+    *,
+    latency_s: float | None = None,
+) -> None:
+    """Runs after success, failure and cancellation: bill the phase's LLM calls and drop dead checkpoints."""
+    try:
+        async with res.sessions.begin() as session:
+            await repo.add_run_usage(session, run_id, latency_s=latency_s, **meter_usage(ctx.llm.meter))
+    except Exception as exc:
+        log.warning("run_usage_not_recorded", run_id=run_id, error=str(exc)[:200])
+    if result is None:
+        # The run failed or was cancelled: it can never be resumed, so its file contents have no purpose.
+        await delete_checkpoints(res.graph.checkpointer, run_id)
+    else:
+        await purge_checkpoints(res, run_id, result)
 
 
 def _pr_from_run(run: ReviewRun, installation_id: int) -> PullRequestRef:
@@ -86,8 +125,10 @@ async def handle_review(
     repo_name: str,
     number: int,
     head_sha: str,
+    private: bool = True,
 ) -> dict[str, Any]:
     ctx = await res.context(installation_id)
+    # ``private`` comes from the signed webhook payload; unknown (older jobs) fails closed to a private trace.
     seed = PullRequestRef(
         installation_id=installation_id,
         repo_id=repo_id,
@@ -97,14 +138,15 @@ async def handle_review(
         head_sha=head_sha,
         base_sha="",
         base_ref="",
+        private=private,
     )
     started = time.perf_counter()
-    result = await run_review(res.graph, ctx, res.tracing, run_id=run_id, pr=seed)
-    async with res.sessions.begin() as session:
-        await repo.update_run(
-            session, run_id, latency_s=round(time.perf_counter() - started, 3), **_usage_totals(result)
-        )
-    await purge_checkpoints(res, run_id, result)
+    try:
+        result = await run_review(res.graph, ctx, res.tracing, run_id=run_id, pr=seed)
+    except BaseException:
+        await _settle(res, ctx, run_id, None, latency_s=round(time.perf_counter() - started, 3))
+        raise
+    await _settle(res, ctx, run_id, result, latency_s=round(time.perf_counter() - started, 3))
     return result
 
 
@@ -130,9 +172,10 @@ async def handle_resume(
     except StaleApprovalError:
         log.info("stale_approval_ignored", run_id=run_id)
         return None
-    async with res.sessions.begin() as session:
-        await repo.update_run(session, run_id, **_usage_totals(result))
-    await purge_checkpoints(res, run_id, result)
+    except BaseException:
+        await _settle(res, ctx, run_id, None)
+        raise
+    await _settle(res, ctx, run_id, result)
     return result
 
 
@@ -183,6 +226,7 @@ async def handle_command(
     author: str,
     body: str,
     head_sha: str | None = None,
+    private: bool = True,
 ) -> str:
     command: Command | None = parse_command(body)
     if command is None:
@@ -254,6 +298,7 @@ async def handle_command(
             number=number,
             head_sha=head_sha or "",
             trigger="rerun",
+            private=private,
         )
         reply, outcome = (
             ("A new review was queued." if queued else "A review is already queued or the daily quota is exhausted."),

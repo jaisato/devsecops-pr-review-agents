@@ -117,6 +117,13 @@ class Settings(BaseSettings):
     max_security_groups: int = 8
     max_tests_per_run: int = 6
 
+    # Worker lifecycle, maintenance sweeps and data retention (GDPR Art. 5(1)(e) storage limitation)
+    # Below the container stop grace period (compose: 2m) so aborted jobs release their queue locks.
+    worker_shutdown_timeout_s: float = Field(default=90.0, gt=0)
+    # A job whose worker has not sent a heartbeat for this long is treated as lost (SIGKILL, OOM, host crash).
+    stalled_job_after_s: float = Field(default=600.0, ge=60)
+    approval_ttl_days: int = Field(default=14, ge=1)
+
     @field_validator("bootstrap_allowlist", mode="before")
     @classmethod
     def _split_csv(cls, value: object) -> object:

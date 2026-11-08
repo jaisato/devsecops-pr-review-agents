@@ -63,6 +63,7 @@ class InlineEnqueuer:
                 repo_name=repo_name,
                 number=number,
                 head_sha=head_sha,
+                private=private,
             )
         )
         return True

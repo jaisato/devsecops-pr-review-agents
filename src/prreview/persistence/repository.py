@@ -21,7 +21,7 @@ from prreview.persistence.models import (
 )
 
 RUN_FIELDS = {c.name for c in ReviewRun.__table__.columns} - {"id", "created_at"}
-TERMINAL = {"completed", "skipped", "discarded", "superseded", "failed"}
+TERMINAL = {"completed", "skipped", "discarded", "superseded", "failed", "expired"}
 
 
 async def record_delivery(session: AsyncSession, delivery_id: str, event: str, action: str | None) -> bool:
@@ -151,6 +151,30 @@ async def update_run(session: AsyncSession, run_id: str, **fields: Any) -> None:
         await session.execute(update(ReviewRun).where(ReviewRun.id == run_id).values(**values, updated_at=utcnow()))
 
 
+async def add_run_usage(
+    session: AsyncSession,
+    run_id: str,
+    *,
+    cost_usd: float,
+    input_tokens: int,
+    output_tokens: int,
+    usage: list[dict[str, Any]],
+    latency_s: float | None = None,
+) -> None:
+    """Accumulate LLM spend: a run is billed once per phase (review, then resume after an approval)."""
+    run = await session.get(ReviewRun, run_id, with_for_update=True, populate_existing=True)
+    if run is None:
+        return
+    run.cost_usd = round((run.cost_usd or 0.0) + cost_usd, 6)
+    run.input_tokens = (run.input_tokens or 0) + input_tokens
+    run.output_tokens = (run.output_tokens or 0) + output_tokens
+    run.usage = [*(run.usage or []), *usage]
+    if latency_s is not None:
+        run.latency_s = latency_s
+    run.updated_at = utcnow()
+    await session.flush()
+
+
 async def get_run(session: AsyncSession, run_id: str) -> ReviewRun | None:
     return await session.get(ReviewRun, run_id)
 
@@ -167,6 +191,16 @@ async def awaiting_run(session: AsyncSession, repo_id: int, pr_number: int) -> R
 
 async def run_by_check_run(session: AsyncSession, check_run_id: int) -> ReviewRun | None:
     return (await session.scalars(select(ReviewRun).where(ReviewRun.check_run_id == check_run_id).limit(1))).first()
+
+
+async def stale_awaiting_runs(session: AsyncSession, before: datetime, limit: int = 500) -> list[ReviewRun]:
+    stmt = (
+        select(ReviewRun)
+        .where(ReviewRun.status == "awaiting_approval", ReviewRun.updated_at < before)
+        .order_by(ReviewRun.updated_at)
+        .limit(limit)
+    )
+    return list((await session.scalars(stmt)).all())
 
 
 async def replace_findings(session: AsyncSession, run_id: str, findings: list[Finding]) -> None:

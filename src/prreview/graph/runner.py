@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from langgraph.types import Command
@@ -14,6 +15,11 @@ from prreview.observability.langfuse import Tracing
 
 log = get_logger(__name__)
 RECURSION_LIMIT = 80
+FAILED_SUMMARY = "The automated review failed internally; no results were published. The operators have been notified."
+INTERRUPTED_SUMMARY = (
+    "The automated review was interrupted before it finished (for example by a worker restart); no results were "
+    "published. Re-run this check or comment `/ai-review rerun` to review the pull request again."
+)
 
 
 class StaleApprovalError(RuntimeError):
@@ -42,8 +48,14 @@ def interrupt_id(result: dict[str, Any]) -> str | None:
 async def _fail(
     ctx: ReviewContext, run_id: str, pr: PullRequestRef, check_run_id: int | None, exc: BaseException
 ) -> None:
-    log.exception("review_failed", run_id=run_id, error=str(exc))
-    await ctx.recorder.run_updated(run_id, status="failed", error=f"{exc.__class__.__name__}: {str(exc)[:300]}")
+    interrupted = isinstance(exc, asyncio.CancelledError)
+    if interrupted:
+        log.warning("review_interrupted", run_id=run_id)
+        error = "interrupted: the job was cancelled (worker shutdown or abort)"
+    else:
+        log.exception("review_failed", run_id=run_id, error=str(exc))
+        error = f"{exc.__class__.__name__}: {str(exc)[:300]}"
+    await ctx.recorder.run_updated(run_id, status="failed", error=error)
     await ctx.recorder.audit("review_failed", {"error": exc.__class__.__name__}, run_id=run_id)
     if check_run_id:
         try:
@@ -55,8 +67,8 @@ async def _fail(
                     "status": "completed",
                     "conclusion": "neutral",
                     "output": {
-                        "title": "Review failed",
-                        "summary": "The automated review failed internally; no results were published. The operators have been notified.",
+                        "title": "Review interrupted" if interrupted else "Review failed",
+                        "summary": INTERRUPTED_SUMMARY if interrupted else FAILED_SUMMARY,
                     },
                 },
             )
@@ -74,7 +86,7 @@ async def run_review(
             result = await graph.ainvoke(
                 {"run_id": run_id, "pr": pr}, config=_config(run_id, trace.callbacks), context=ctx
             )
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             snapshot = await graph.aget_state({"configurable": {"thread_id": run_id}})
             await _fail(ctx, run_id, pr, (snapshot.values or {}).get("check_run_id"), exc)
             raise
@@ -108,7 +120,7 @@ async def resume_review(
                 config=_config(run_id, trace.callbacks),
                 context=ctx,
             )
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             snapshot = await graph.aget_state({"configurable": {"thread_id": run_id}})
             await _fail(ctx, run_id, pr, (snapshot.values or {}).get("check_run_id"), exc)
             raise

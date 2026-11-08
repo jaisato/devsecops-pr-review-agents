@@ -203,6 +203,7 @@ async def _on_issue_comment(request: Request, payload: dict[str, Any]) -> str:
         number=int(issue["number"]),
         author=str((comment.get("user") or {}).get("login", "")),
         body=str(comment.get("body", ""))[:2000],
+        private=bool(repository.get("private", True)),
     )
     return "command dispatched"
 

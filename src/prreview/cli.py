@@ -29,7 +29,7 @@ def _api(args: argparse.Namespace) -> int:
 
 def _worker(args: argparse.Namespace) -> int:
     from prreview.observability.errors import init_error_tracking
-    from prreview.queue.app import CONTROL_QUEUE, REVIEW_QUEUE, app
+    from prreview.queue.app import WORKER_QUEUES, app
 
     settings = get_settings()
     configure_logging(settings.log_level, json=settings.environment != "dev")
@@ -39,7 +39,12 @@ def _worker(args: argparse.Namespace) -> int:
     async def run() -> None:
         async with app.open_async():
             await app.run_worker_async(
-                queues=[REVIEW_QUEUE, CONTROL_QUEUE], concurrency=args.concurrency, install_signal_handlers=True
+                queues=list(WORKER_QUEUES),
+                concurrency=args.concurrency,
+                install_signal_handlers=True,
+                # Abort running jobs before the container is killed: aborted jobs release their queue locks and
+                # their runs are marked failed (a SIGKILLed job would keep its lock until the stalled-job sweep).
+                shutdown_graceful_timeout=settings.worker_shutdown_timeout_s,
             )
 
     asyncio.run(run())
