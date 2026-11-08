@@ -4,6 +4,9 @@ Every pattern runs in linear time: the inputs include attacker-controlled files 
 lines, so repeated quantifiers start only at the beginning of a run and assignment names are bounded.
 Values are deliberately unbounded: with a length limit, a longer secret would pass through whole or lose
 only its head. Each value run ends at its delimiter, so a failed attempt never rescans the same text.
+
+This is a filter for the common shapes of a secret, not a proof: a value built by an expression still passes.
+It is one layer; Gitleaks in the sandbox and the reflection guard on published output are the others.
 """
 
 from __future__ import annotations
@@ -55,21 +58,32 @@ def _quoted(group: str, quote: str) -> str:
 
 # Python's b"" and r"" hold literals; f"" is left out because it holds expressions.
 _QUOTED_VALUE = rf"(?:[rRbBuU]{{1,2}})?(?:{_quoted('dq', chr(34))}|{_quoted('sq', chr(39))}|{_quoted('bq', chr(96))})"
+# API_KEY = ("first" "second"): the opening parenthesis stays in the separator, later fragments go with the value.
+_OPEN_PAREN = r"(?:\([ \t\n]*)?"
+_MORE_FRAGMENTS = r"(?P<more>(?:[ \t\n]+(?:[rRbBuU]{1,2})?(?:\"[^\"\n]+\"|'[^'\n]+'))*)"
 # name = "value" / name: 'value' / {"name": "value"} / headers['name'] = `value` / name := "value" / name => "value"
 _QUOTED_ASSIGNMENT = re.compile(
-    r"(?<![\w.-])(?P<name>[\w.-]{1,100})(?P<sep>['\"]?\]?\s*(?:=>|:=|[:=])\s*)" + _QUOTED_VALUE
+    r"(?<![\w.-])(?P<name>[\w.-]{1,100})(?P<sep>['\"]?\]?\s*(?:=>|:=|[:=])\s*"
+    + _OPEN_PAREN
+    + ")"
+    + _QUOTED_VALUE
+    + _MORE_FRAGMENTS
 )
 # name: str = "value" / name?: string | null = "value". A pass of its own: in API_KEY: str = "x" the pattern above
 # sees an assignment to "str", and in note: password = "x" this one sees "note"; together they cover both readings.
 _ANNOTATED_ASSIGNMENT = re.compile(
     r"(?<![\w.-])(?P<name>[\w.-]{1,100})"
-    r"(?P<sep>\??:[ \t]*[\w.\[\]<>|&?][\w.\[\]<>|&? \t]{0,80}?=(?![=>])[ \t]*)" + _QUOTED_VALUE
+    r"(?P<sep>\??:[ \t]*[\w.\[\]<>|&?][\w.\[\]<>|&? \t]{0,80}?=(?![=>])[ \t]*"
+    + _OPEN_PAREN
+    + ")"
+    + _QUOTED_VALUE
+    + _MORE_FRAGMENTS
 )
 # name = """value""" (also annotated, multi-line, or cut before its closing quotes). Only secret names match: consuming
 # any other triple-quoted string here would hide the assignments inside it from every pattern of this pass.
 _TRIPLE_QUOTED_ASSIGNMENT = re.compile(
     r"(?<![\w.-])(?P<name>(?=[\w.-]{0,100}?(?i:" + SECRET_NAME.pattern + r"))[\w.-]{1,100})"
-    r"(?P<sep>(?:\??:[ \t]*[\w.\[\]<>|&?][\w.\[\]<>|&? \t]{0,80}?=(?![=>])|['\"]?\]?\s*[:=])[ \t]*)"
+    r"(?P<sep>(?:\??:[ \t]*[\w.\[\]<>|&?][\w.\[\]<>|&? \t]{0,80}?=(?![=>])|['\"]?\]?\s*[:=])[ \t]*" + _OPEN_PAREN + r")"
     r"(?:[rRbBuU]{1,2})?(?P<quotes>\"\"\"|\'\'\')(?=(?s:.){6})(?P<value>(?s:.*?))(?:(?P=quotes)|\Z)"
 )
 # Unquoted NAME=value / name: value at the start of a line (.env files, shell, YAML, .npmrc), also behind the

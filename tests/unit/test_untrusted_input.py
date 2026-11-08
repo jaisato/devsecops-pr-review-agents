@@ -436,6 +436,31 @@ def test_expressions_and_templates_stay_readable(line: str) -> None:
     assert redact_text(line) == line
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        'API_KEY = ("a8f3k2j9d0s7q1w4e5r6")',
+        'API_KEY = (\n    "a8f3k2j9d0s7q1w4e5r6"\n)',
+        'API_KEY: str = ("a8f3k2j9d0s7q1w4e5r6")',
+        'API_KEY = ("""a8f3k2j9d0s7q1w4e5r6""")',
+    ],
+)
+def test_parenthesized_literals_are_redacted(text: str) -> None:
+    assert "a8f3k2j9d0s7q1w4e5r6" not in redact_text(text)
+    assert secret_literals({"a.py": text}) == {"a8f3k2j9d0s7q1w4e5r6"}
+
+
+@pytest.mark.parametrize("gap", [" ", "\n    "])
+def test_every_fragment_of_a_concatenated_literal_is_redacted(gap: str) -> None:
+    out = redact_text(f'API_KEY = ("a8f3k2j9d0"{gap}"s7q1w4e5r6")\nnext_line = "kept value"\n')
+    assert "a8f3k2j9d0" not in out and "s7q1w4e5r6" not in out
+    assert 'next_line = "kept value"' in out
+
+
+def test_parentheses_around_an_expression_stay_readable() -> None:
+    assert redact_text("token = (get_token(user))") == "token = (get_token(user))"
+
+
 def test_secret_literals_stay_bounded_in_total_size() -> None:
     big = {f"big{i}.py": f'token = "Ab1+_{i}{"xY9" * 40_000}"' for i in range(3)}
     found = secret_literals({**big, "small.py": 'token = "Ab1+_small-value"'})
