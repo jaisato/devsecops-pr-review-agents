@@ -208,10 +208,30 @@ async def _on_issue_comment(request: Request, payload: dict[str, Any]) -> str:
     return "command dispatched"
 
 
+async def _on_repository(request: Request, payload: dict[str, Any]) -> str:
+    """Hide a repository's runs as soon as it turns private (``publicized`` changes nothing automatically)."""
+    if payload.get("action") != "privatized":
+        return "ignored action"
+    repository = payload.get("repository") or {}
+    repo_id = int(repository["id"])
+    async with request.app.state.sessions.begin() as session:
+        trace_ids = await repo.privatize_repository(session, repo_id)
+        # Langfuse cannot unpublish a trace through its SDK: the ids let an operator unpublish or delete them.
+        await append_audit(
+            session,
+            "repository_privatized",
+            {"repo": repository.get("full_name"), "repo_id": repo_id, "public_trace_ids": trace_ids},
+        )
+    if trace_ids:
+        log.warning("public_traces_need_unpublishing", repo_id=repo_id, traces=len(trace_ids))
+    return "privatized"
+
+
 _HANDLERS = {
     "ping": _on_ping,
     "installation": _on_installation,
     "pull_request": _on_pull_request,
     "check_run": _on_check_run,
     "issue_comment": _on_issue_comment,
+    "repository": _on_repository,
 }

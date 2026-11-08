@@ -15,5 +15,5 @@
     "checks": "write",
     "issues": "read"
   },
-  "default_events": ["pull_request", "check_run", "issue_comment"]
+  "default_events": ["pull_request", "check_run", "issue_comment", "repository"]
 }

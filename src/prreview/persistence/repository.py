@@ -203,6 +203,18 @@ async def stale_awaiting_runs(session: AsyncSession, before: datetime, limit: in
     return list((await session.scalars(stmt)).all())
 
 
+async def privatize_repository(session: AsyncSession, repo_id: int) -> list[str]:
+    """Hide every run of a repository that turned private; returns the trace ids that were public."""
+    await session.execute(update(Repository).where(Repository.id == repo_id).values(private=True))
+    result = await session.execute(
+        update(ReviewRun)
+        .where(ReviewRun.repo_id == repo_id, ReviewRun.public.is_(True))
+        .values(public=False, updated_at=utcnow())
+        .returning(ReviewRun.trace_id)
+    )
+    return [trace_id for trace_id in result.scalars().all() if trace_id]
+
+
 async def replace_findings(session: AsyncSession, run_id: str, findings: list[Finding]) -> None:
     await session.execute(delete(FindingRecord).where(FindingRecord.run_id == run_id))
     for f in findings:

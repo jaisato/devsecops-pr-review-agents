@@ -14,7 +14,7 @@ No data is sold. Secrets detected in code are redacted before they leave the san
 ## Sub-processors
 - Hetzner Online GmbH (Germany/Finland) - hosting.
 - Google (Gemini API or Vertex AI, EU region when configured) - LLM inference; paid tier, prompts are not used for training.
-- Langfuse GmbH (EU region) - agent traces. **Traces of public repositories are made publicly accessible** and linked from reviews; traces of private repositories are never public.
+- Langfuse GmbH (EU region) - agent traces. **Traces of public repositories are made publicly accessible** and linked from reviews; traces of private repositories are never public. When a repository is made private, its reviews disappear from the public dashboard at once; traces that were already published stay reachable through their (unguessable) links until the operator unpublishes or deletes them in Langfuse (their ids are recorded in the audit log for that purpose).
 - GitHub (Microsoft) - the platform the app runs on.
 
 ## Retention
