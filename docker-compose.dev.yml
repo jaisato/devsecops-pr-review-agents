@@ -66,6 +66,8 @@ services:
     networks:
       default: {}
       sandbox-egress:
+        # Fixed address: gVisor sandboxes cannot use Docker's embedded DNS.
+        ipv4_address: 172.30.0.2
         aliases: [egress-proxy]
 
 volumes:
@@ -75,3 +77,6 @@ networks:
   sandbox-egress:
     name: prreview-sandbox-egress
     internal: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

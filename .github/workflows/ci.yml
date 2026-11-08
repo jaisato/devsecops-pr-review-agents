@@ -76,18 +76,25 @@ jobs:
       - run: make sandbox-images
       - name: egress proxy (allow-list) on an internal network
         run: |
-          docker network create --internal prreview-sandbox-egress
+          # gVisor's netstack bypasses Docker's embedded DNS, so sandboxes reach the proxy by IP
+          # (same fixed address as infra/runner/docker-compose.yml).
+          docker network create --internal --subnet 172.30.0.0/24 prreview-sandbox-egress
           docker run -d --name prreview-egress --network bridge -v "$PWD/infra/dev/squid.conf:/etc/squid/squid.conf:ro" ubuntu/squid:6.6-24.04_edge
-          docker network connect --alias egress-proxy prreview-sandbox-egress prreview-egress
+          docker network connect --ip 172.30.0.2 --alias egress-proxy prreview-sandbox-egress prreview-egress
       - run: uv sync --frozen --extra runner
       - name: abuse suite and runner tests under gVisor
         run: uv run pytest tests/integration/test_sandbox_docker.py -q -m docker
         env:
           PRREVIEW_RUNNER_RUNTIME: runsc
+          PRREVIEW_RUNNER_PROXY_URL: http://172.30.0.2:3128
 
   security:
     name: security scans of this repository
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # gitleaks-action lists the pull request commits to scan only the PR range.
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,6 +107,8 @@ jobs:
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Findings go to the job summary and artifact; PR comments would need pull-requests: write.
+          GITLEAKS_ENABLE_COMMENTS: "false"
       - name: OSV-Scanner (dependencies, CRA Annex I)
         run: |
           curl -fsSL -o osv-scanner https://github.com/google/osv-scanner/releases/download/v2.7.0/osv-scanner_linux_amd64

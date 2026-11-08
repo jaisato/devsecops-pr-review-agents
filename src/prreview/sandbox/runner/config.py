@@ -20,7 +20,9 @@ class RunnerSettings(BaseSettings):
     image_python: str = "ghcr.io/jaisato/devsecops-pr-review-agents/sandbox-python:latest"
     image_node: str = "ghcr.io/jaisato/devsecops-pr-review-agents/sandbox-node:latest"
     egress_network: str = "prreview-sandbox-egress"
-    proxy_url: str = "http://egress-proxy:3128"
+    # Addressed by IP: gVisor's netstack bypasses Docker's embedded DNS (127.0.0.11), so a
+    # container alias would not resolve inside runsc sandboxes.
+    proxy_url: str = "http://172.30.0.2:3128"
     max_concurrency: int = 2
     max_archive_bytes: int = 100 * 1024 * 1024
     max_extracted_bytes: int = 500 * 1024 * 1024

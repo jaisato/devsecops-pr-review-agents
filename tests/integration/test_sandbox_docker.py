@@ -178,11 +178,6 @@ def test_fork_bomb_is_contained():
         for p in procs:
             p.kill()
     assert spawned < 400
-
-def test_memory_is_capped():
-    import sys
-    result = subprocess.run([sys.executable, "-c", "b = bytearray(1024 ** 3); b[::4096] = b'x' * len(b[::4096])"], capture_output=True)
-    assert result.returncode != 0
 """
 
 
@@ -192,9 +187,29 @@ def test_abuse_suite_is_contained(executor):
     run = response.tests
     assert run is not None
     results = {c.test_id.split("::")[-1]: c.outcome.value for c in run.cases}
-    assert len(results) == 7, run.log_tail
+    assert len(results) == 6, run.log_tail
     failed = {name: outcome for name, outcome in results.items() if outcome != "passed"}
     assert failed == {}, run.log_tail
+
+
+MEMORY_HOG = """
+import subprocess, sys
+
+def test_memory_is_capped():
+    hog = "b = bytearray(1024 ** 3); b[::4096] = b'x' * len(b[::4096])"
+    result = subprocess.run([sys.executable, "-c", hog], capture_output=True)
+    assert result.returncode != 0
+"""
+
+
+def test_memory_is_capped(executor):
+    """runc OOM-kills the child process; gVisor runs the sandbox in one host cgroup and kills it whole."""
+    files = {"app/__init__.py": "", "app/calc.py": "def add(a, b):\n    total = a + b\n    return total\n"}
+    run = _run_python(executor, files, {"tests/ai_generated/test_ai_memory.py": MEMORY_HOG}, "memory-0001").tests
+    assert run is not None
+    outcomes = [(c.test_id.split("::")[-1], c.outcome.value) for c in run.cases]
+    killed_whole = run.exit_code == 137 and run.error == "killed (memory limit)"
+    assert outcomes == [("test_memory_is_capped", "passed")] or (killed_whole and outcomes == []), run.log_tail
 
 
 def test_oom_of_the_whole_test_process_is_reported_as_environment(executor):
