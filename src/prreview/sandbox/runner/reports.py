@@ -87,6 +87,10 @@ def classify_failure(info: FailureInfo, test_file: str) -> FailureKind:
             return "assertion"
         return "other"
     kind = failure_kind(header)
+    raised_by_product = info.origin is not None and bool(test_file) and _repo_path(info.origin) != _repo_path(test_file)
+    if kind == "import" and info.exc_type == "TypeError" and raised_by_product:
+        # "x is not a function" from the code under test is a crash of that code, not a bad import in the test.
+        return "other"
     return kind if kind in ("syntax", "import", "fixture") else "other"
 
 
