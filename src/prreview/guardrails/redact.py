@@ -53,9 +53,10 @@ _ANNOTATED_ASSIGNMENT = re.compile(
     r"(?<![\w.-])(?P<name>[\w.-]{1,100})"
     r"(?P<sep>\??:[ \t]*[\w.\[\]<>|&?][\w.\[\]<>|&? \t]{0,80}?=(?![=>])[ \t]*)" + _QUOTED_VALUE
 )
-# Unquoted NAME=value / name: value at the start of a line (.env files, shell, YAML, .npmrc).
+# Unquoted NAME=value / name: value at the start of a line (.env files, shell, YAML, .npmrc), also behind the
+# +/- of a diff or the "> 12 | " of a numbered view: patches reach the traces, numbered views the prompts.
 _LINE_ASSIGNMENT = re.compile(
-    r"(?m)^(?P<lead>[ \t]*(?:export[ \t]+)?)(?P<name>[\w./:-]{1,100})(?P<sep>[ \t]*[=:][ \t]*)"
+    r"(?m)^(?P<lead>(?:[> ] *\d+ \| |[-+])?[ \t]*(?:export[ \t]+)?)(?P<name>[\w./:-]{1,100})(?P<sep>[ \t]*[=:][ \t]*)"
     r"(?![\"'`$({\[])(?P<value>[^\s#]{6,})"
 )
 # Unquoted name=value anywhere (keyword arguments, query strings); only used to collect literals.

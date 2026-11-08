@@ -314,6 +314,21 @@ def test_a_secret_cut_for_the_prompt_is_redacted_before_it_is_sent() -> None:
     assert LONG_SECRET[:24] not in redact_text(f'PRIVATE_KEY = "{LONG_SECRET}"'[:300])
 
 
+@pytest.mark.parametrize("prefix", ["+", "-", " ", "+export ", ">    3 | ", "    12 | ", "-  "])
+def test_unquoted_assignments_are_redacted_inside_diffs_and_numbered_views(prefix: str) -> None:
+    value = "a8f3k2j9d0s7q1w4e5r6"
+    assert redact_text(f"{prefix}API_KEY={value}\n") == f"{prefix}API_KEY=[REDACTED]\n"
+
+
+def test_a_numbered_view_of_an_env_file_does_not_show_its_values() -> None:
+    assert "a8f3k2j9d0s7q1w4e5r6" not in redact_text(numbered("API_KEY=a8f3k2j9d0s7q1w4e5r6\n", focus={1}))
+
+
+@pytest.mark.parametrize("line", ["+++ b/.env", "--- a/.env", "+token = get_token(user)", "    3 | x = 1"])
+def test_diff_and_numbering_prefixes_do_not_invent_secrets(line: str) -> None:
+    assert redact_text(line) == line
+
+
 def test_secret_literals_stay_bounded_in_total_size() -> None:
     big = {f"big{i}.py": f'token = "Ab1+_{i}{"xY9" * 40_000}"' for i in range(3)}
     found = secret_literals({**big, "small.py": 'token = "Ab1+_small-value"'})
