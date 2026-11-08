@@ -29,7 +29,7 @@ from prreview.logging import get_logger
 from prreview.sandbox.client import SandboxError
 from prreview.sandbox.protocol import StaticScanSpec, line_ranges
 from prreview.tools import parse_tool_outputs
-from prreview.tools.osv import dependency_changes
+from prreview.tools.osv import MAX_PACKAGES, dependency_changes, dependency_count
 from prreview.tools.trojan_source import scan_trojan_source
 
 log = get_logger(__name__)
@@ -173,6 +173,11 @@ async def static_scan(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             for path, pair in dependency_files.items()
         }
         changes = {p: c for p, c in changes.items() if c}
+        if dependency_count(changes) > MAX_PACKAGES:
+            errors.append(
+                f"static_scan: OSV.dev checked the first {MAX_PACKAGES} of {dependency_count(changes)} changed "
+                "dependencies; dependency analysis is incomplete"
+            )
         if changes:
             try:
                 async with asyncio.timeout(OSV_BUDGET_S):

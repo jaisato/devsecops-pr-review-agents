@@ -21,7 +21,8 @@ from prreview.domain.models import Evidence, EvidenceKind, Finding, FindingSourc
 from prreview.domain.owasp import normalize_cwe, owasp_for_cwes
 
 OSV_API = "https://api.osv.dev/v1"
-MAX_PACKAGES = 40
+MAX_PACKAGES = 1000  # OSV querybatch accepts up to 1000 queries per request
+BATCH_SIZE = 250
 MAX_VULN_DETAILS = 25
 
 DEPENDENCY_FILES = re.compile(
@@ -85,7 +86,8 @@ def parse_dependencies(path: str, content: str) -> set[Dependency]:
             return {
                 Dependency("npm", n, v) for n, v in deps.items() if re.fullmatch(r"\d+\.\d+\.\d+([-+][\w.]+)?", str(v))
             }
-    except (ValueError, KeyError, TypeError, yaml.YAMLError, tomllib.TOMLDecodeError):
+    except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError, tomllib.TOMLDecodeError):
+        # Untrusted documents with an unexpected structure (e.g. a JSON list) are treated as unparseable.
         return set()
     return set()
 
@@ -146,6 +148,10 @@ def _pnpm_lock(content: str) -> set[Dependency]:
     return out
 
 
+def dependency_count(changes: dict[str, set[Dependency]]) -> int:
+    return sum(len(deps) for deps in changes.values())
+
+
 def dependency_changes(path: str, base: str | None, head: str | None) -> set[Dependency]:
     if head is None:
         return set()
@@ -164,17 +170,19 @@ class OSVClient:
         if not packages:
             return []
         async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
-            resp = await client.post(
-                f"{OSV_API}/querybatch",
-                json={
-                    "queries": [
-                        {"package": {"name": d.name, "ecosystem": d.ecosystem}, "version": d.version}
-                        for _, d in packages
-                    ]
-                },
-            )
-            resp.raise_for_status()
-            results = resp.json().get("results", [])
+            results: list[dict] = []
+            for start in range(0, len(packages), BATCH_SIZE):
+                resp = await client.post(
+                    f"{OSV_API}/querybatch",
+                    json={
+                        "queries": [
+                            {"package": {"name": d.name, "ecosystem": d.ecosystem}, "version": d.version}
+                            for _, d in packages[start : start + BATCH_SIZE]
+                        ]
+                    },
+                )
+                resp.raise_for_status()
+                results.extend(resp.json().get("results", []))
             findings: list[Finding] = []
             details: dict[str, dict] = {}
             for (path, dep), result in zip(packages, results, strict=False):
