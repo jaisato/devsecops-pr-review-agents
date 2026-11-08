@@ -24,12 +24,36 @@ log = get_logger(__name__)
 ANNOTATION_BATCH = 50
 
 
+# API fields that must reach GitHub verbatim: values chosen by the PR author must not be able to turn
+# them into "[REDACTED:secret]" (a 422 that drops the review, or comments detached from their file).
+STRUCTURAL_FIELDS = frozenset(
+    {
+        "event",
+        "commit_id",
+        "path",
+        "line",
+        "side",
+        "start_line",
+        "start_side",
+        "end_line",
+        "start_column",
+        "end_column",
+        "annotation_level",
+        "conclusion",
+        "status",
+        "head_sha",
+        "external_id",
+        "details_url",
+    }
+)
+
+
 def guard_payload(value: Any, secrets: set[str]) -> Any:
     """Last line of defence: never echo secret-looking values from the PR back to GitHub."""
     if isinstance(value, str):
         return redact_reflections(value, secrets)
     if isinstance(value, dict):
-        return {k: guard_payload(v, secrets) for k, v in value.items()}
+        return {k: v if k in STRUCTURAL_FIELDS else guard_payload(v, secrets) for k, v in value.items()}
     if isinstance(value, list):
         return [guard_payload(v, secrets) for v in value]
     return value

@@ -1,45 +1,54 @@
-"""Secret redaction applied to logs, traces, prompts and anything published to GitHub."""
+"""Secret redaction applied to logs, traces, prompts and anything published to GitHub.
+
+Every pattern runs in linear time: the inputs include attacker-controlled files with arbitrarily long
+lines, so repeated quantifiers start only at the beginning of a run and assignment names are bounded.
+"""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 
-_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    (
-        "private_key",
-        re.compile(
-            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-            re.DOTALL,
-        ),
-    ),
+# Names whose value is redacted before text leaves the worker (prompts, logs, published output).
+SECRET_NAME = re.compile(
+    r"passw(?:or)?d|pwd|secret|api[_-]?key|access[_-]?key|token|private[_-]?key|credential|signing[_-]?key",
+    re.IGNORECASE,
+)
+
+_RUN = r"(?<![A-Za-z0-9_-])"  # start of a token run, so that a long run is scanned once, not once per position
+_PROVIDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})")),
     ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
-    ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9\-_]{20,}")),
-    ("langfuse_key", re.compile(r"\b(?:sk|pk)-lf-[A-Za-z0-9\-]{8,}")),
-    ("openai_key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{20,}")),
-    ("slack_token", re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}")),
+    ("anthropic_key", re.compile(_RUN + r"sk-ant-[A-Za-z0-9\-_]{20,}")),
+    ("langfuse_key", re.compile(_RUN + r"(?:sk|pk)-lf-[A-Za-z0-9\-]{8,}")),
+    ("openai_key", re.compile(_RUN + r"sk-(?:proj-)?[A-Za-z0-9_\-]{20,}")),
+    ("slack_token", re.compile(_RUN + r"xox[abposr]-[A-Za-z0-9-]{10,}")),
+    ("slack_webhook", re.compile(r"https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/-]{8,}")),
     ("stripe_key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}")),
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
-    ("bearer", re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9\-._~+/]{20,}=*")),
-    (
-        "assignment",
-        re.compile(
-            r"(?i)\b([\w.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|"
-            r"_authtoken|token|private[_-]?key|credential|signing[_-]?key)[\w.-]*\s*(?:[:=]|=>)\s*['\"`])"
-            r"(?!\[REDACTED)([^'\"`\s]{6,})(['\"`])"
-        ),
-    ),
-    (
-        "env_assignment",
-        re.compile(
-            r"(?im)^(\s*(?:export\s+)?[\w./:-]*(?:password|passwd|secret|api[_-]?key|access[_-]?key|token|_authtoken|"
-            r"private[_-]?key|credential)[\w.-]*\s*=\s*)(?![\"'`$({])(?!\[REDACTED)([^\s#]{6,})()"
-        ),
-    ),
+    ("jwt", re.compile(_RUN + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
 ]
+_BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9\-._~+/]{20,}=*")
+# scheme://user:password@host - the password may itself contain "@", so it runs to the last "@" before "/".
+_URL_CREDENTIALS = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}://[^\s/:@]{0,200}:)([^\s/]{1,200})(@)")
+_PEM_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
+_PEM_END = re.compile(r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
 
+# name = "value" / name: 'value' / {"name": "value"} / headers['name'] = `value` / name := "value" / name => "value"
+_QUOTED_ASSIGNMENT = re.compile(
+    r"(?<![\w.-])(?P<name>[\w.-]{1,100})(?P<sep>['\"]?\]?\s*(?:=>|:=|[:=])\s*)"
+    r"(?:\"(?P<dq>[^\"\n]{6,400})\"|'(?P<sq>[^'\n]{6,400})'|`(?P<bq>[^`\n]{6,400})`)"
+)
+# Unquoted NAME=value / name: value at the start of a line (.env files, shell, YAML, .npmrc).
+_LINE_ASSIGNMENT = re.compile(
+    r"(?m)^(?P<lead>[ \t]*(?:export[ \t]+)?)(?P<name>[\w./:-]{1,100})(?P<sep>[ \t]*[=:][ \t]*)"
+    r"(?![\"'`$({\[])(?P<value>[^\s#]{6,400})"
+)
+# Unquoted name=value anywhere (keyword arguments, query strings); only used to collect literals.
+_INLINE_ASSIGNMENT = re.compile(
+    r"(?<![\w.-])(?P<name>[\w.-]{1,100})\s*(?:=>|:=|[:=])\s*(?P<value>[^\s'\"`,;)\]}]{6,400})"
+)
 
 _CODE_VALUE = re.compile(
     r"[()\[\]{}<>]"  # calls, subscripts, literals
@@ -55,6 +64,66 @@ def _looks_like_code(value: str) -> bool:
     return bool(_CODE_VALUE.search(value))
 
 
+@dataclass(frozen=True)
+class Assignment:
+    name: str
+    value: str
+    quoted: bool
+
+
+def iter_assignments(text: str, *, unquoted_anywhere: bool = False) -> Iterator[Assignment]:
+    """Literal values assigned to any name (callers filter on the name); linear time."""
+    for match in _QUOTED_ASSIGNMENT.finditer(text):
+        value = match.group("dq") or match.group("sq") or match.group("bq") or ""
+        yield Assignment(match.group("name"), value, quoted=True)
+    pattern = _INLINE_ASSIGNMENT if unquoted_anywhere else _LINE_ASSIGNMENT
+    for match in pattern.finditer(text):
+        value = match.group("value")
+        if not _looks_like_code(value):
+            yield Assignment(match.group("name"), value, quoted=False)
+
+
+def _redact_private_keys(text: str) -> str:
+    """PEM/PGP private key blocks, including unterminated ones (redacted up to the end of the text)."""
+    out: list[str] = []
+    pos = 0
+    while (begin := _PEM_BEGIN.search(text, pos)) is not None:
+        out.append(text[pos : begin.start()])
+        out.append("[REDACTED:private_key]")
+        end = _PEM_END.search(text, begin.end())
+        pos = len(text) if end is None else end.end()
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _redact_quoted(match: re.Match[str]) -> str:
+    value = match.group("dq") or match.group("sq") or match.group("bq") or ""
+    if not SECRET_NAME.search(match.group("name")) or value.startswith("[REDACTED"):
+        return match.group(0)
+    quote = match.group(0)[-1]
+    return f"{match.group('name')}{match.group('sep')}{quote}[REDACTED]{quote}"
+
+
+def _redact_line(match: re.Match[str]) -> str:
+    value = match.group("value")
+    if not SECRET_NAME.search(match.group("name")) or value.startswith("[REDACTED") or _looks_like_code(value):
+        return match.group(0)
+    return f"{match.group('lead')}{match.group('name')}{match.group('sep')}[REDACTED]"
+
+
+_REDACTIONS: list[Callable[[str], str]] = [
+    _redact_private_keys,
+    *[
+        (lambda text, kind=kind, pattern=pattern: pattern.sub(f"[REDACTED:{kind}]", text))
+        for kind, pattern in _PROVIDER_PATTERNS
+    ],
+    lambda text: _BEARER.sub(lambda m: f"{m.group(1)}[REDACTED:token]", text),
+    lambda text: _URL_CREDENTIALS.sub(lambda m: f"{m.group(1)}[REDACTED]{m.group(3)}", text),
+    lambda text: _QUOTED_ASSIGNMENT.sub(_redact_quoted, text),
+    lambda text: _LINE_ASSIGNMENT.sub(_redact_line, text),
+]
+
+
 def redact_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
     """Replace known secret shapes (and explicit secret values) with markers."""
     if not text:
@@ -62,22 +131,13 @@ def redact_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
     for secret in extra_secrets:
         if secret and len(secret) >= 6:
             text = text.replace(secret, "[REDACTED:secret]")
-    for kind, pattern in _PATTERNS:
-        if kind == "assignment":
-            text = pattern.sub(lambda m: f"{m.group(1)}[REDACTED]{m.group(3)}", text)
-        elif kind == "env_assignment":
-            text = pattern.sub(
-                lambda m: m.group(0) if _looks_like_code(m.group(2)) else f"{m.group(1)}[REDACTED]", text
-            )
-        elif kind == "bearer":
-            text = pattern.sub(lambda m: f"{m.group(1)}[REDACTED:token]", text)
-        else:
-            text = pattern.sub(f"[REDACTED:{kind}]", text)
+    for redaction in _REDACTIONS:
+        text = redaction(text)
     return text
 
 
 def contains_secret(text: str) -> bool:
-    return any(p.search(text) for _, p in _PATTERNS)
+    return bool(text) and redact_text(text) != text
 
 
 def mask_value(value: str) -> str:
