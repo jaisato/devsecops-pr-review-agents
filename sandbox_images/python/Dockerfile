@@ -1,5 +1,5 @@
 # Python test image: pytest + coverage preinstalled; project deps installed per job into /work/venv.
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 RUN pip install --no-cache-dir "uv==0.13.6" "pytest==9.2.0" "pytest-timeout==2.4.0" "coverage==7.17.2" \
  && useradd --uid 10001 --create-home --shell /usr/sbin/nologin sandbox \
