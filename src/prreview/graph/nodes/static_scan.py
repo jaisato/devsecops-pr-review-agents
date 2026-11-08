@@ -21,6 +21,7 @@ from prreview.domain.models import (
     Severity,
 )
 from prreview.domain.owasp import owasp_for_cwes
+from prreview.github.gateway import GitHubError
 from prreview.graph.context import ReviewContext
 from prreview.graph.state import ReviewState
 from prreview.guardrails.injection import InjectionHit, detect_injection
@@ -156,10 +157,11 @@ async def static_scan(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             parsed, tool_errors = parse_tool_outputs(outputs)
             findings.extend(parsed)
             errors.extend(f"static_scan: {e}" for e in tool_errors)
-        except (SandboxError, OSError) as exc:  # OSError includes TimeoutError (SANDBOX_BUDGET_S)
+        except (SandboxError, GitHubError, OSError) as exc:  # OSError includes TimeoutError (SANDBOX_BUDGET_S)
             log.warning("static_scan_unavailable", error=str(exc))
+            what = "repository archive" if isinstance(exc, GitHubError) else "sandbox"
             errors.append(
-                f"static_scan: sandbox unavailable ({exc.__class__.__name__}); SAST and secret scanning skipped"
+                f"static_scan: {what} unavailable ({exc.__class__.__name__}); SAST and secret scanning skipped"
             )
     elif ctx.sandbox is None:
         errors.append("static_scan: no sandbox configured; SAST and secret scanning skipped")

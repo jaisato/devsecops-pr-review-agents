@@ -13,6 +13,7 @@ from typing import Any
 from langgraph.runtime import Runtime
 
 from prreview.domain.models import ChangeKind, GeneratedTest, Language, SandboxRun, TestOutcome, TestPurpose
+from prreview.github.gateway import GitHubError
 from prreview.graph.context import ReviewContext
 from prreview.graph.nodes._common import usage_entry
 from prreview.graph.nodes.test_generator import frameworks, syntax_error
@@ -270,12 +271,13 @@ async def sandbox_executor(state: ReviewState, runtime: Runtime[ReviewContext]) 
                 tampered.add(ecosystem)
             head_runs[ecosystem] = run
             records.append(SandboxRunRecord(iteration=iteration, ecosystem=ecosystem, run=run))
-    except (SandboxError, OSError) as exc:
+    except (SandboxError, GitHubError, OSError) as exc:
         log.warning("sandbox_unavailable", error=str(exc))
+        what = "repository archive" if isinstance(exc, GitHubError) else "runner"
         return {
             "needs_repair": False,
             "test_verdicts": verdicts,
-            "errors": [f"sandbox: runner unavailable ({exc.__class__.__name__}); tests not verified"],
+            "errors": [f"sandbox: {what} unavailable ({exc.__class__.__name__}); tests not verified"],
         }
 
     pending: list[tuple[GeneratedTest, str, list[str]]] = []
@@ -355,7 +357,7 @@ async def sandbox_executor(state: ReviewState, runtime: Runtime[ReviewContext]) 
                         base_results[t.id] = "passed"
                     else:
                         base_results[t.id] = "failed"
-        except (SandboxError, OSError) as exc:
+        except (SandboxError, GitHubError, OSError) as exc:
             errors.append(f"sandbox: base snapshot run failed ({exc.__class__.__name__})")
     update["sandbox_runs"] = records
     update["scratchpad"] = {"base_results": base_results}

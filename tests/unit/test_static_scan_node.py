@@ -190,3 +190,37 @@ def test_node_timeouts_leave_room_after_their_sandbox_budgets(settings):
     client = HttpSandboxClient("http://runner", "s", timeout_s=settings.sandbox_timeout_s)
     assert client.max_duration_s(StaticScanSpec()) < static_node.SANDBOX_BUDGET_S
     assert client.max_duration_s(TestRunSpec(ecosystem="node", framework="vitest")) < sandbox_node.SANDBOX_BUDGET_S
+
+
+async def _archive_unavailable(*_: Any, **__: Any) -> bytes:
+    from prreview.github.gateway import GitHubError
+
+    raise GitHubError("repository archive of acme/shop too large")
+
+
+async def test_static_scan_degrades_when_the_repository_archive_is_unavailable(settings):
+    state, ctx = await _state_and_ctx(settings, HEAD, FakeSandbox())
+    ctx.github.download_tarball = _archive_unavailable  # type: ignore[method-assign]
+    update = await static_node.static_scan(state, Runtime(context=ctx))  # type: ignore[arg-type]
+    assert update["errors"] == [
+        "static_scan: repository archive unavailable (GitHubError); SAST and secret scanning skipped"
+    ]
+
+
+async def test_sandbox_executor_degrades_when_the_repository_archive_is_unavailable(settings):
+    state, ctx = await _state_and_ctx(settings, HEAD, FakeSandbox())
+    ctx.github.download_tarball = _archive_unavailable  # type: ignore[method-assign]
+    state["generated_tests"] = [
+        GeneratedTest(
+            id="t1",
+            path="tests/ai_generated/test_ai_x.py",
+            language=Language.PYTHON,
+            framework="pytest",
+            purpose=TestPurpose.FUNCTIONAL,
+            target_symbol="app.py::f",
+            content="def test_x():\n    assert True\n",
+        )
+    ]
+    state["test_iteration"] = 1
+    update = await sandbox_node.sandbox_executor(state, Runtime(context=ctx))  # type: ignore[arg-type]
+    assert update["errors"] == ["sandbox: repository archive unavailable (GitHubError); tests not verified"]
