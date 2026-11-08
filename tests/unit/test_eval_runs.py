@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from pydantic import SecretStr
 
 from prreview.api.dashboard import templates
@@ -290,3 +291,27 @@ def test_every_canary_case_is_covered_and_the_allow_list_is_current():
     with_secrets = {c.id for c in CORPUS if any(not x.startswith(("http", "@")) for x in c.canaries)}
     assert len(with_secrets) >= 3
     assert with_secrets >= KNOWN_CANARY_ECHOES
+
+
+# The nightly job is opt-in, needs the key and runs the real tools.
+def test_nightly_evals_are_gated_need_the_key_and_use_the_docker_sandbox():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/nightly-evals.yml").read_text())
+    job = workflow["jobs"]["evals"]
+    assert job["if"] == "vars.NIGHTLY_EVALS_ENABLED == 'true'"
+    first = job["steps"][0]
+    assert 'test -n "$PRREVIEW_GOOGLE_API_KEY"' in first["run"]
+    assert first["env"]["PRREVIEW_GOOGLE_API_KEY"] == "${{ secrets.GOOGLE_API_KEY }}"
+    assert job["env"] == {
+        "PRREVIEW_RUNNER_IMAGE_TOOLS": "prreview/sandbox-tools:dev",
+        "PRREVIEW_RUNNER_IMAGE_PYTHON": "prreview/sandbox-python:dev",
+        "PRREVIEW_RUNNER_IMAGE_NODE": "prreview/sandbox-node:dev",
+        "PRREVIEW_RUNNER_ALLOW_RUNC": "true",
+    }
+    runs = [step.get("run", "") for step in job["steps"]]
+    images = (ROOT / "Makefile").read_text()
+    assert all(tag in images for tag in job["env"].values() if tag.startswith("prreview/"))
+    assert any("docker network create --internal" in r and "prreview-sandbox-egress" in r for r in runs)
+    benchmark = next(r for r in runs if "prreview eval" in r)
+    red_team = next(r for r in runs if "prreview redteam" in r)
+    assert "--llm real" in benchmark and "--sandbox docker" in benchmark
+    assert "--llm real" in red_team and "--sandbox docker" in red_team

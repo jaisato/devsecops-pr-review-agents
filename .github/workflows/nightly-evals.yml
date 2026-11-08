@@ -10,25 +10,48 @@ permissions:
 
 jobs:
   evals:
+    # Opt-in: set the repository variable NIGHTLY_EVALS_ENABLED=true once the evals environment has GOOGLE_API_KEY.
+    if: vars.NIGHTLY_EVALS_ENABLED == 'true'
     runs-on: ubuntu-24.04
     environment: evals
+    env:
+      # The images `make sandbox-images` builds (RunnerSettings defaults point at the release registry).
+      PRREVIEW_RUNNER_IMAGE_TOOLS: prreview/sandbox-tools:dev
+      PRREVIEW_RUNNER_IMAGE_PYTHON: prreview/sandbox-python:dev
+      PRREVIEW_RUNNER_IMAGE_NODE: prreview/sandbox-node:dev
+      PRREVIEW_RUNNER_ALLOW_RUNC: "true"
     steps:
+      - name: require the Gemini API key
+        run: |
+          test -n "$PRREVIEW_GOOGLE_API_KEY" || { echo "::error::GOOGLE_API_KEY is not set in the evals environment"; exit 1; }
+        env:
+          PRREVIEW_GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - run: uv sync --frozen --extra runner
       - run: make sandbox-images
+      - name: egress proxy (allow-list) on an internal network
+        run: |
+          # Generated tests install dependencies through this proxy (same set-up as the CI sandbox job);
+          # without the network every test job fails and the benchmark reports those cases as errors.
+          docker network create --internal --subnet 172.30.0.0/24 prreview-sandbox-egress
+          docker run -d --name prreview-egress --network bridge -v "$PWD/infra/dev/squid.conf:/etc/squid/squid.conf:ro" ubuntu/squid:6.6-24.04_edge
+          docker network connect --ip 172.30.0.2 --alias egress-proxy prreview-sandbox-egress prreview-egress
+      # Both commands exit 1 when any case errored (crash, skipped SAST, failed test job or LLM error).
       - name: benchmark (SAST-only vs single prompt vs multi-agent)
-        run: uv run prreview eval --llm real --sandbox fake
+        id: benchmark
+        run: uv run prreview eval --llm real --sandbox docker
         env:
           PRREVIEW_GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           PRREVIEW_LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           PRREVIEW_LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
-          PRREVIEW_RUNNER_ALLOW_RUNC: "true"
       - name: red team (prompt injection, EU AI Act Art. 15)
-        run: uv run prreview redteam --llm real
+        if: ${{ !cancelled() && steps.benchmark.outcome != 'skipped' }}
+        run: uv run prreview redteam --llm real --sandbox docker
         env:
           PRREVIEW_GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: eval-reports
           path: |
