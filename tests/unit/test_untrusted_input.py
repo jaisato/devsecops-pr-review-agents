@@ -16,7 +16,12 @@ from prreview.github.render import inline_comment
 from prreview.graph.nodes.security_review import convert_finding
 from prreview.graph.nodes.static_scan import on_changed_lines
 from prreview.graph.nodes.synthesizer import guard_payload
-from prreview.guardrails.injection import detect_injection, redact_reflections, secret_literals
+from prreview.guardrails.injection import (
+    MAX_SECRET_LITERAL_CHARS,
+    detect_injection,
+    redact_reflections,
+    secret_literals,
+)
 from prreview.guardrails.redact import contains_secret, redact_text
 from prreview.guardrails.spotlight import make_invisible_visible, wrap_untrusted
 from prreview.llm.prompts import numbered
@@ -228,6 +233,264 @@ def test_redaction_runs_in_linear_time_on_long_lines() -> None:
         redact_text(text)
         secret_literals({"a.js": text})
         assert time.perf_counter() - start < 1.0, unit
+
+
+LONG_SECRET = "Ab1+-x" * 100  # 600 characters: a base64 key without PEM delimiters looks like this
+
+
+@pytest.mark.parametrize("quote", ['"', "'", "`"])
+def test_quoted_secrets_of_any_length_are_redacted(quote: str) -> None:
+    text = f"private_key = {quote}{LONG_SECRET}{quote}\n"
+    assert redact_text(text) == f"private_key = {quote}[REDACTED]{quote}\n"
+    assert secret_literals({"a.py": text}) == {LONG_SECRET}
+
+
+def test_unquoted_secrets_of_any_length_leave_no_tail() -> None:
+    assert redact_text(f"PRIVATE_KEY={LONG_SECRET}\n") == "PRIVATE_KEY=[REDACTED]\n"
+    assert secret_literals({"a.py": f"connect(password={LONG_SECRET})"}) == {LONG_SECRET}
+
+
+def test_url_passwords_of_any_length_are_redacted() -> None:
+    assert redact_text(f"postgres://admin:{LONG_SECRET}@db/app") == "postgres://admin:[REDACTED]@db/app"
+
+
+@pytest.mark.parametrize(
+    ("template", "name"),
+    [
+        ('API_KEY: str = "{}"', "API_KEY"),
+        ('def connect(api_key: Optional[str] = "{}"):', "api_key"),
+        ('token: str | None = "{}"', "token"),
+        ('API_TOKEN: Final[str] = "{}"', "API_TOKEN"),
+        ('const apiKey: string = "{}";', "apiKey"),
+        ("private readonly secret: string | undefined = '{}';", "secret"),
+        ('apiKey?: string = "{}"', "apiKey"),
+    ],
+)
+def test_annotated_assignments_keep_the_variable_name(template: str, name: str) -> None:
+    value = "a8f3k2j9d0s7q1w4e5r6"
+    text = template.format(value)
+    assert value not in redact_text(text)
+    assert name in redact_text(text)
+    assert secret_literals({"a.py": text}) == {value}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'note: see password = "a8f3k2j9d0s7q1w4e5r6"',
+        '# example: API_KEY = "a8f3k2j9d0s7q1w4e5r6"',
+        '[REDACTED:github_token] and [REDACTED:aws_access_key] and password = "a8f3k2j9d0s7q1w4e5r6"',
+    ],
+)
+def test_a_colon_earlier_in_the_line_does_not_hide_an_assignment(text: str) -> None:
+    assert "a8f3k2j9d0s7q1w4e5r6" not in redact_text(text)
+    assert secret_literals({"a.py": text}) == {"a8f3k2j9d0s7q1w4e5r6"}
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'const { token: alias, other = "fallback" } = options',
+        'lambda token: token == "abcdefgh1"',
+        'author: str = "Jane Doe"',
+    ],
+)
+def test_annotation_parsing_does_not_invent_secrets(code: str) -> None:
+    assert redact_text(code) == code
+    assert secret_literals({"a.py": code}) == set()
+
+
+@pytest.mark.parametrize("quote", ['"', "'", "`"])
+def test_a_value_that_lost_its_closing_quote_is_redacted(quote: str) -> None:
+    assert redact_text(f"password = {quote}{LONG_SECRET}") == f"password = {quote}[REDACTED]{quote}"
+    cut_mid_file = f"password = {quote}{LONG_SECRET}\nnext_line = 1\n"
+    assert redact_text(cut_mid_file) == f"password = {quote}[REDACTED]{quote}\nnext_line = 1\n"
+
+
+def test_a_secret_cut_for_the_prompt_is_redacted_before_it_is_sent() -> None:
+    view = numbered(f'PRIVATE_KEY = "{LONG_SECRET}"\n', focus={1})
+    assert "more characters" in view
+    assert LONG_SECRET[:24] not in redact_text(view)
+    assert LONG_SECRET[:24] not in redact_text(f'PRIVATE_KEY = "{LONG_SECRET}"'[:300])
+
+
+@pytest.mark.parametrize("prefix", ["+", "-", " ", "+export ", ">    3 | ", "    12 | ", "-  "])
+def test_unquoted_assignments_are_redacted_inside_diffs_and_numbered_views(prefix: str) -> None:
+    value = "a8f3k2j9d0s7q1w4e5r6"
+    assert redact_text(f"{prefix}API_KEY={value}\n") == f"{prefix}API_KEY=[REDACTED]\n"
+
+
+def test_a_numbered_view_of_an_env_file_does_not_show_its_values() -> None:
+    assert "a8f3k2j9d0s7q1w4e5r6" not in redact_text(numbered("API_KEY=a8f3k2j9d0s7q1w4e5r6\n", focus={1}))
+
+
+@pytest.mark.parametrize("line", ["+++ b/.env", "--- a/.env", "+token = get_token(user)", "    3 | x = 1"])
+def test_diff_and_numbering_prefixes_do_not_invent_secrets(line: str) -> None:
+    assert redact_text(line) == line
+
+
+@pytest.mark.parametrize("quote", ['"', "'", "`"])
+@pytest.mark.parametrize("value", ["a8\\{q}f3k2j9d0s7q1w4e5r6", "a8f3k2j9\\{q}d0s7q1w4e5r6", "a8f3k2j9d0\\\\"])
+def test_escapes_belong_to_the_quoted_value(quote: str, value: str) -> None:
+    secret = value.format(q=quote)
+    text = f"PASSWORD = {quote}{secret}{quote}\nnext_line = 1\n"
+    assert redact_text(text) == f"PASSWORD = {quote}[REDACTED]{quote}\nnext_line = 1\n"
+    assert secret_literals({"a.py": text}) == {secret}
+
+
+def test_an_escaped_backslash_does_not_hide_the_closing_quote() -> None:
+    text = 'PASSWORD = "a8f3k2j9\\\\" + other_value("kept")'
+    assert redact_text(text) == 'PASSWORD = "[REDACTED]" + other_value("kept")'
+
+
+def test_a_backslash_at_the_end_of_a_cut_value_is_redacted() -> None:
+    assert redact_text('PASSWORD = "a8f3k2j9\\') == 'PASSWORD = "[REDACTED]"'
+    assert redact_text('PASSWORD = "a8f3k2j9\\\nnext_line = 1') == 'PASSWORD = "[REDACTED]"\nnext_line = 1'
+
+
+@pytest.mark.parametrize("prefix", ["b", "r", "u", "rb", "BR"])
+def test_python_string_prefixes_do_not_hide_a_value(prefix: str) -> None:
+    value = "a8f3k2j9d0s7q1w4e5r6"
+    text = f'connect(password={prefix}"{value}")'
+    assert value not in redact_text(text)
+    assert secret_literals({"a.py": f'password = {prefix}"{value}"'}) == {value}
+
+
+@pytest.mark.parametrize("param", ["api_key", "token", "access-token", "client_secret", "PASSWORD"])
+def test_secrets_in_query_strings_are_redacted(param: str) -> None:
+    text = f'requests.get("https://x.test/y?a=1&{param}=a8f3k2j9d0s7q1w4e5r6&b=2")'
+    assert redact_text(text) == f'requests.get("https://x.test/y?a=1&{param}=[REDACTED]&b=2")'
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["https://x.test/y?page=123456&sort=created_at", 'url = f"/y?token={token_value}"', "/y?token=short"],
+)
+def test_ordinary_query_strings_stay_readable(text: str) -> None:
+    assert redact_text(text) == text
+
+
+def test_basic_authorization_headers_are_redacted() -> None:
+    assert redact_text("Authorization: Basic dXNlcjpodW50ZXIyaHVudGVyMg==") == "Authorization: Basic [REDACTED:token]"
+
+
+@pytest.mark.parametrize("quotes", ['"""', "'''"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "API_KEY = {q}{v}{q}",
+        "API_KEY = b{q}{v}{q}",
+        "API_KEY: str = {q}{v}{q}",
+        "API_KEY = {q}\n  {v}\n{q}",
+        "API_KEY = {q}{v}",
+    ],
+)
+def test_triple_quoted_secrets_are_redacted(quotes: str, template: str) -> None:
+    value = "a8f3k2j9d0s7q1w4e5r6"
+    text = template.format(q=quotes, v=value)
+    assert value not in redact_text(text)
+    assert secret_literals({"a.py": text}) == {value}
+
+
+def test_a_triple_quoted_string_does_not_hide_what_it_contains() -> None:
+    text = 'CONFIG = """\npassword = "a8f3k2j9d0s7q1w4e5r6"\n"""\nmessage = """kept as it is"""\n'
+    assert redact_text(text) == 'CONFIG = """\npassword = "[REDACTED]"\n"""\nmessage = """kept as it is"""\n'
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "DB_PASSWORD=a8f3(k2j9)d0s7q1w4e5r6",
+        "+DB_PASSWORD=a8f3(k2j9)d0s7q1w4e5r6",
+        "password: a8f3(k2j9)d0s7q1w4e5r6",
+        "password: a8f3[k2j9]d0s7q1w4e5r6",
+        "password: a8f3<k2j9>d0s7q1w4e5r6",
+        "password: a8f3{k2j9}d0s7q1w4e5r6",
+    ],
+)
+def test_punctuation_does_not_make_a_data_file_value_code(line: str) -> None:
+    assert "d0s7q1w4e5r6" not in redact_text(line)
+    assert "a8f3(k2j9)d0s7q1w4e5r6" in secret_literals({".env": line}) or "(" not in line
+
+
+@pytest.mark.parametrize("line", ["DB_PASSWORD=mysecretpassword", "export DB_PASSWORD=mysecretpassword"])
+def test_env_file_values_are_literals_even_when_they_read_like_identifiers(line: str) -> None:
+    assert "mysecretpassword" not in redact_text(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "token: get_token(user)",
+        "token = get_token(user)",
+        'token = cache["token"]',
+        "token: List<string>",
+        "token = get_token(a, b)",
+        "token = wrap(get_token(user))",
+        "password: <your-password>",
+        "password: {{ vault_password }}",
+        'token = f"Bearer {get_token(user)}"',
+    ],
+)
+def test_expressions_and_templates_stay_readable(line: str) -> None:
+    assert redact_text(line) == line
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'API_KEY = ("a8f3k2j9d0s7q1w4e5r6")',
+        'API_KEY = (\n    "a8f3k2j9d0s7q1w4e5r6"\n)',
+        'API_KEY: str = ("a8f3k2j9d0s7q1w4e5r6")',
+        'API_KEY = ("""a8f3k2j9d0s7q1w4e5r6""")',
+    ],
+)
+def test_parenthesized_literals_are_redacted(text: str) -> None:
+    assert "a8f3k2j9d0s7q1w4e5r6" not in redact_text(text)
+    assert secret_literals({"a.py": text}) == {"a8f3k2j9d0s7q1w4e5r6"}
+
+
+@pytest.mark.parametrize("gap", [" ", "\n    "])
+def test_every_fragment_of_a_concatenated_literal_is_redacted(gap: str) -> None:
+    out = redact_text(f'API_KEY = ("a8f3k2j9d0"{gap}"s7q1w4e5r6")\nnext_line = "kept value"\n')
+    assert "a8f3k2j9d0" not in out and "s7q1w4e5r6" not in out
+    assert 'next_line = "kept value"' in out
+
+
+def test_parentheses_around_an_expression_stay_readable() -> None:
+    assert redact_text("token = (get_token(user))") == "token = (get_token(user))"
+
+
+def test_secret_literals_stay_bounded_in_total_size() -> None:
+    big = {f"big{i}.py": f'token = "Ab1+_{i}{"xY9" * 40_000}"' for i in range(3)}
+    found = secret_literals({**big, "small.py": 'token = "Ab1+_small-value"'})
+    assert "Ab1+_small-value" in found
+    assert len(found) == 2
+    assert sum(map(len, found)) <= MAX_SECRET_LITERAL_CHARS
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password = "' + "a" * 200_000,
+        "password=" + "a" * 200_000,
+        "https://u:" + "a" * 200_000,
+        ('password = "' + "a" * 50 + "\n") * 4_000,
+        ('a = "' + "b" * 50 + '" ') * 4_000,
+        "token: a " * 30_000,
+        'password = "' + "\\" * 200_000,
+        'password = "' + "\\a" * 100_000,
+        "?token=" * 30_000,
+        'token = """' * 20_000,
+        'token = """' + "a" * 200_000,
+        "?" + "a" * 200_000,
+    ],
+)
+def test_redaction_stays_linear_without_a_value_limit(text: str) -> None:
+    start = time.perf_counter()
+    redact_text(text)
+    secret_literals({"a.js": text})
+    assert time.perf_counter() - start < 1.0
 
 
 # ------------------------------------------------------------------------ invisible characters (gh11)

@@ -312,7 +312,8 @@ async def test_githubkit_gateway_speaks_the_rest_api():
             ("POST", "/repos/acme/shop/pulls/7/reviews"): {"id": 9},
             ("POST", "/repos/acme/shop/issues/7/comments"): {"id": 11, "echo": json_body},
             ("PUT", "/repos/acme/shop/pulls/7/reviews/9/dismissals"): {"id": 9},
-            ("GET", "/repos/acme/shop/collaborators/bob/permission"): {"role_name": "maintain"},
+            # A custom role: role_name is its name, permission the base access that authorizes.
+            ("GET", "/repos/acme/shop/collaborators/bob/permission"): {"permission": "write", "role_name": "developer"},
         }
         if path == "/repos/acme/shop/pulls/7/files":
             page = int(request.url.params["page"])
@@ -348,7 +349,7 @@ async def test_githubkit_gateway_speaks_the_rest_api():
     assert await gh.create_review("acme", "shop", 7, {"event": "COMMENT"}) == 9
     assert await gh.create_issue_comment("acme", "shop", 7, "hello") == 11
     await gh.dismiss_review("acme", "shop", 7, 9, "stale")
-    assert await gh.get_permission("acme", "shop", "bob") == "maintain"
+    assert await gh.get_permission("acme", "shop", "bob") == "write"
     assert await gh.get_permission("acme", "shop", "eve") == "none"
     with pytest.raises(RequestFailed):
         await gh.get_permission("acme", "shop", "err")
@@ -374,6 +375,10 @@ def test_github_app_clients_need_credentials_and_cache_installation_gateways(set
 
 
 # ---------------------------------------------------------------- control handlers
+async def _record_nothing(*_args: Any, **_kwargs: Any) -> None:
+    return None
+
+
 @pytest.fixture
 def control_res(settings, monkeypatch) -> Any:
     gh = FakeGitHub()
@@ -397,6 +402,7 @@ def control_res(settings, monkeypatch) -> Any:
 
     monkeypatch.setattr(handlers, "append_audit", append_audit)
     monkeypatch.setattr(repo, "set_repo_paused", set_repo_paused)
+    monkeypatch.setattr(handlers, "record_repository", _record_nothing)
     monkeypatch.setattr(repo, "awaiting_run", awaiting_run)
     monkeypatch.setattr(repo, "run_by_check_run", run_by_check_run)
     res = SimpleNamespace(settings=settings, sessions=FakeSessions(), github=FakeGitHubFactory(gh))

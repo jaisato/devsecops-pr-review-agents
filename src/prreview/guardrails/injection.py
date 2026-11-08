@@ -118,6 +118,8 @@ _FILE_PATH = re.compile(r"[\w.-]+(?:/[\w.-]+)+\.[A-Za-z0-9]{1,8}")
 _CAMEL_OR_SEPARATOR = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])")
 MIN_SECRET_LEN = 12
 MAX_SECRET_LITERALS = 500
+# The reflection guard compiles every literal into a regex and scans them per published token.
+MAX_SECRET_LITERAL_CHARS = 200_000
 _REDACTED = "[REDACTED:secret]"
 
 
@@ -145,11 +147,15 @@ def looks_like_secret(value: str) -> bool:
 def secret_literals(contents: dict[str, str]) -> set[str]:
     """High-entropy values assigned to secret-looking names anywhere in the given files."""
     found: set[str] = set()
+    budget = MAX_SECRET_LITERAL_CHARS
     for text in contents.values():
         for assignment in iter_assignments(text, unquoted_anywhere=True):
             value = assignment.value.strip()
+            if value in found or len(value) > budget:
+                continue
             if _LITERAL_NAME.search(assignment.name) and looks_like_secret(value):
                 found.add(value)
+                budget -= len(value)
                 if len(found) >= MAX_SECRET_LITERALS:
                     return found
     return found

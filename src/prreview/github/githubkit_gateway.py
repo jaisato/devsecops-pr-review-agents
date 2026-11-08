@@ -136,8 +136,8 @@ class GitHubKitGateway:
             if exc.response.status_code in (403, 404):
                 return "none"
             raise
-        data = resp.json()
-        return str(data.get("role_name") or data.get("permission") or "none")
+        # permission is the base access (maintain reads as write, triage as read); role_name can be a custom role's name.
+        return str(resp.json().get("permission") or "none")
 
 
 class GitHubAppClients:

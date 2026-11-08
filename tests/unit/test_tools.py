@@ -202,6 +202,33 @@ def test_trojan_source_detection_only_on_changed_lines():
     assert scan_trojan_source("a.py", "\ufeffimport os\n", {1}) == []
 
 
+@pytest.mark.parametrize(
+    "lock",
+    [
+        '"legacy-utils@npm:lodash@4.17.20":\n  version "4.17.20"\n  resolved "x"\n',
+        '"legacy-utils@npm:lodash@4.17.20":\n  version: 4.17.20\n  resolution: "lodash@npm:4.17.20"\n',
+    ],
+)
+def test_yarn_aliases_are_checked_under_the_real_package_name(lock: str) -> None:
+    assert {(d.name, d.version) for d in parse_dependencies("yarn.lock", lock)} == {("lodash", "4.17.20")}
+
+
+@pytest.mark.parametrize(
+    ("selector", "name"),
+    [
+        ("lodash@^4.17.0", "lodash"),
+        ("lodash@npm:^4.17.0", "lodash"),
+        ("@scope/pkg@npm:1.0.0", "@scope/pkg"),
+        ("legacy@npm:@scope/pkg@1.0.0", "@scope/pkg"),
+        ("@scope/alias@npm:lodash@^4.0.0", "lodash"),
+        ("lodash@patch:lodash@npm%3A4.17.20#./fix.patch", "lodash"),
+    ],
+)
+def test_yarn_selectors_give_the_package_osv_knows(selector: str, name: str) -> None:
+    lock = f'"{selector}":\n  version "1.2.3"\n'
+    assert {d.name for d in parse_dependencies("yarn.lock", lock)} == {name}
+
+
 def test_dependency_diff_for_lockfiles():
     base = json.dumps({"lockfileVersion": 3, "packages": {"": {}, "node_modules/lodash": {"version": "4.17.21"}}})
     head = json.dumps(

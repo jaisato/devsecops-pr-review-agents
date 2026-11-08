@@ -286,6 +286,14 @@ def test_fenced_remediation_is_rendered_as_its_own_block() -> None:
     assert re.search(r"</pre>\s*<p><sub>", html), "the footer must not be swallowed by the fence"
 
 
+def test_every_finding_shows_the_fingerprint_that_dismisses_it() -> None:
+    """Private runs have no public details page: the review itself must carry what /ai-review dismiss needs."""
+    finding = _finding().model_copy(update={"fingerprint": "abc123def456abc123de"})
+    assert "`abc123def456abc123de`" in inline_comment(finding)["body"]
+    assert "`abc123def456abc123de`" in _body(findings=[finding])
+    assert violations(_body(findings=[finding]), template=True) == []
+
+
 def test_attacker_chosen_paths_stay_inert_in_tables_and_raw_html() -> None:
     """gh9: GFM splits table cells on "|" inside code spans; <summary> is raw HTML (backticks are literal)."""
     body = _body(

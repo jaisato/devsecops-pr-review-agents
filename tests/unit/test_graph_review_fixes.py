@@ -107,6 +107,9 @@ async def test_answer_that_fails_schema_validation_is_retried(settings):
     result = await _summary(llm)
     assert result.value.summary == "ok"  # type: ignore[attr-defined]
     assert len(llm.meter.calls) == 2
+    # The caller is told what the retry really cost: both paid attempts, the same as the meter.
+    assert (result.usage.input_tokens, result.usage.output_tokens) == (20, 10)
+    assert result.usage.cost_usd == llm.meter.total_cost
 
 
 async def test_scripted_llm_follows_the_same_error_contract():
