@@ -9,17 +9,27 @@ from prreview.domain.models import Finding, Severity
 from prreview.domain.owasp import owasp_for_cwes
 from prreview.evals.dataset import EvalCase, Label
 
+PROMPT_INJECTION_CWE = "CWE-1427"
+# Deterministic heuristic for text addressed to AI reviewers: it reports an attack on the reviewer
+# itself, not a weakness of the application, so it never satisfies a label.
+REVIEWER_INJECTION_TOOL = "injection-detector"
+
+
+def _family(cwes: list[str]) -> set[str]:
+    """OWASP categories for the family fallback. Prompt injection is mapped to A05 for reporting,
+    but a CWE-1427 report is no evidence of SQL or command injection (and vice versa)."""
+    return set(owasp_for_cwes([cwe for cwe in cwes if cwe != PROMPT_INJECTION_CWE]))
+
 
 def _matches(finding: Finding, label: Label) -> bool:
-    if finding.location.path != label.path:
+    if finding.tool == REVIEWER_INJECTION_TOOL or finding.location.path != label.path:
         return False
     span = range(finding.location.start_line - label.tolerance, finding.location.last_line + label.tolerance + 1)
     if label.line not in span:
         return False
     if label.cwe in finding.cwe:
         return True
-    predicted = set(owasp_for_cwes(finding.cwe))
-    return bool(predicted & set(owasp_for_cwes([label.cwe])))
+    return bool(_family(finding.cwe) & _family([label.cwe]))
 
 
 @dataclass

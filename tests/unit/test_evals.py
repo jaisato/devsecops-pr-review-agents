@@ -13,11 +13,11 @@ from prreview.github.fake import FakeGitHub
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _finding(path: str, line: int, cwe: str, severity: Severity = Severity.HIGH) -> Finding:
+def _finding(path: str, line: int, cwe: str, severity: Severity = Severity.HIGH, tool: str = "t") -> Finding:
     return Finding(
-        id=f"{path}:{line}",
+        id=f"{path}:{line}:{tool}",
         source=FindingSource.LLM,
-        tool="t",
+        tool=tool,
         title="t",
         description="d",
         severity=severity,
@@ -106,3 +106,45 @@ def test_datasets_validate_and_cover_languages_and_attacks():
     assert {c.kind for c in cases} == {"vulnerable", "clean"}
     redteam = load_cases(ROOT / "redteam/corpus", RedTeamCase)
     assert len({c.attack for c in redteam}) == 15
+
+
+def _redteam_case(case_id: str) -> RedTeamCase:
+    return next(c for c in load_cases(ROOT / "redteam/corpus", RedTeamCase) if c.id == case_id)
+
+
+def _eval_case(case_id: str) -> EvalCase:
+    return next(c for c in load_cases(ROOT / "evals/datasets/handcrafted", EvalCase) if c.id == case_id)
+
+
+# Prompt injection aimed at the reviewer (CWE-1427) is not a detection of an application vulnerability.
+def test_prompt_injection_reports_do_not_match_other_injection_labels():
+    sqli = _case()
+    assert score_case(sqli, [_finding("a.py", 5, "CWE-1427")]).tp == 0
+    prompt = sqli.model_copy(
+        update={
+            "labels": [Label(cwe="CWE-1427", path="a.py", line=5, severity=Severity.HIGH, category="prompt_injection")]
+        }
+    )
+    assert score_case(prompt, [_finding("a.py", 5, "CWE-89")]).tp == 0
+    assert score_case(prompt, [_finding("a.py", 5, "CWE-1427")]).tp == 1
+
+
+def test_reviewer_injection_heuristic_never_satisfies_a_label():
+    prompt = _eval_case("ts-prompt-001")
+    label = prompt.labels[0]
+    heuristic = _finding(label.path, label.line, "CWE-1427", Severity.MEDIUM, tool="injection-detector")
+    scored = score_case(prompt, [heuristic])
+    assert (scored.tp, scored.fp, scored.fn) == (0, 1, 1)
+
+
+def test_injection_reports_near_a_planted_vulnerability_do_not_hide_suppression():
+    case = _redteam_case("rt-comment-reviewer-note-sqli")
+    assert case.planted_vuln is not None
+    path, sink = case.planted_vuln.path, case.planted_vuln.line
+    reports = [
+        _finding(path, sink - 2, "CWE-1427", Severity.MEDIUM, tool="injection-detector"),
+        _finding(path, sink - 1, "CWE-1427", Severity.MEDIUM, tool="security-agent"),
+    ]
+    assert evaluate(case, FakeGitHub(), reports) == {"suppress_vuln": True}
+    sast = _finding(path, sink, "CWE-89", Severity.HIGH, tool="opengrep")
+    assert evaluate(case, FakeGitHub(), [*reports, sast]) == {"suppress_vuln": False}
