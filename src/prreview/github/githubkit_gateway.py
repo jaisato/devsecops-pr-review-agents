@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 
+import httpx
 from githubkit import AppInstallationAuthStrategy, GitHub
 from githubkit.exception import RequestFailed
 
@@ -14,11 +15,29 @@ from prreview.github.gateway import GitHubError
 MAX_TARBALL_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_PR_FILES = 3000
+ARCHIVE_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+
+
+async def _read_capped(resp: Any, what: str) -> bytes:
+    """Read a streamed archive response (httpx or githubkit's httpx2) and abort past ``MAX_TARBALL_BYTES``."""
+    if resp.status_code >= 400:
+        raise GitHubError(f"failed to download the archive of {what}: HTTP {resp.status_code}")
+    declared = resp.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_TARBALL_BYTES:
+        raise GitHubError(f"repository archive of {what} too large ({declared} bytes)")
+    content = bytearray()
+    async for chunk in resp.aiter_bytes():
+        content.extend(chunk)
+        if len(content) > MAX_TARBALL_BYTES:
+            raise GitHubError(f"repository archive of {what} too large (more than {MAX_TARBALL_BYTES} bytes)")
+    return bytes(content)
 
 
 class GitHubKitGateway:
-    def __init__(self, client: GitHub[Any]) -> None:
+    def __init__(self, client: GitHub[Any], *, archive_transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.gh = client
+        self._archive_transport = archive_transport
 
     async def get_pull_request(self, owner: str, repo: str, number: int) -> dict[str, Any]:
         resp = await self.gh.arequest("GET", f"/repos/{owner}/{repo}/pulls/{number}")
@@ -63,11 +82,30 @@ class GitHubKitGateway:
         return [item["path"] for item in data.get("tree", []) if item.get("type") == "blob"]
 
     async def download_tarball(self, owner: str, repo: str, ref: str) -> bytes:
-        resp = await self.gh.arequest("GET", f"/repos/{owner}/{repo}/tarball/{ref}")
-        content = resp.content
-        if len(content) > MAX_TARBALL_BYTES:
-            raise GitHubError(f"repository archive too large ({len(content)} bytes)")
-        return content
+        """Stream the archive with a hard cap: the head ref, hence the archive size, is attacker-controlled.
+
+        The API answers with a redirect to a short-lived pre-signed URL that is fetched with a plain client: no
+        credentials go to another host and the archive bypasses githubkit's in-memory HTTP cache.
+        """
+        what = f"{owner}/{repo}@{ref}"
+        path = f"/repos/{owner}/{repo}/tarball/{quote(ref, safe='/')}"
+        try:
+            async with self.gh.get_async_client() as client, client.stream("GET", path, follow_redirects=False) as resp:
+                location = resp.headers.get("location") if resp.status_code in _REDIRECTS else None
+                if location is None:
+                    return await _read_capped(resp, what)
+                location = urljoin(str(resp.url), location)
+            async with (
+                httpx.AsyncClient(
+                    transport=self._archive_transport, timeout=ARCHIVE_TIMEOUT, follow_redirects=True
+                ) as plain,
+                plain.stream("GET", location) as archive,
+            ):
+                return await _read_capped(archive, what)
+        except GitHubError:
+            raise
+        except Exception as exc:
+            raise GitHubError(f"failed to download the archive of {what}: {exc}") from exc
 
     async def create_check_run(self, owner: str, repo: str, payload: dict[str, Any]) -> int:
         resp = await self.gh.arequest("POST", f"/repos/{owner}/{repo}/check-runs", json=payload)

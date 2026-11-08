@@ -126,6 +126,7 @@ class ProcrastinateEnqueuer:
                 repo_name=repo_name,
                 number=number,
                 head_sha=head_sha,
+                private=private,
             )
         except AlreadyEnqueued:
             async with self.sessions.begin() as session:
@@ -133,6 +134,17 @@ class ProcrastinateEnqueuer:
                     session, admission.run_id, status="skipped", skip_reason="coalesced with an already queued review"
                 )
             return False
+        except Exception as exc:
+            # The run row is already committed: close it so it frees its quota slot and a redelivery starts afresh.
+            async with self.sessions.begin() as session:
+                await repo.update_run(
+                    session,
+                    admission.run_id,
+                    status="skipped",
+                    skip_reason="enqueue failed",
+                    error=f"{exc.__class__.__name__}: {str(exc)[:300]}",
+                )
+            raise
         return True
 
     async def resume(self, **kwargs: Any) -> None:

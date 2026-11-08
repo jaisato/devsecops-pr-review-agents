@@ -5,13 +5,14 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from prreview.domain.models import Finding
 from prreview.persistence.models import (
     AppSetting,
+    AuditLog,
     FindingRecord,
     Installation,
     Repository,
@@ -21,7 +22,7 @@ from prreview.persistence.models import (
 )
 
 RUN_FIELDS = {c.name for c in ReviewRun.__table__.columns} - {"id", "created_at"}
-TERMINAL = {"completed", "skipped", "discarded", "superseded", "failed"}
+TERMINAL = {"completed", "skipped", "discarded", "superseded", "failed", "expired"}
 
 
 async def record_delivery(session: AsyncSession, delivery_id: str, event: str, action: str | None) -> bool:
@@ -151,6 +152,30 @@ async def update_run(session: AsyncSession, run_id: str, **fields: Any) -> None:
         await session.execute(update(ReviewRun).where(ReviewRun.id == run_id).values(**values, updated_at=utcnow()))
 
 
+async def add_run_usage(
+    session: AsyncSession,
+    run_id: str,
+    *,
+    cost_usd: float,
+    input_tokens: int,
+    output_tokens: int,
+    usage: list[dict[str, Any]],
+    latency_s: float | None = None,
+) -> None:
+    """Accumulate LLM spend: a run is billed once per phase (review, then resume after an approval)."""
+    run = await session.get(ReviewRun, run_id, with_for_update=True, populate_existing=True)
+    if run is None:
+        return
+    run.cost_usd = round((run.cost_usd or 0.0) + cost_usd, 6)
+    run.input_tokens = (run.input_tokens or 0) + input_tokens
+    run.output_tokens = (run.output_tokens or 0) + output_tokens
+    run.usage = [*(run.usage or []), *usage]
+    if latency_s is not None:
+        run.latency_s = latency_s
+    run.updated_at = utcnow()
+    await session.flush()
+
+
 async def get_run(session: AsyncSession, run_id: str) -> ReviewRun | None:
     return await session.get(ReviewRun, run_id)
 
@@ -167,6 +192,28 @@ async def awaiting_run(session: AsyncSession, repo_id: int, pr_number: int) -> R
 
 async def run_by_check_run(session: AsyncSession, check_run_id: int) -> ReviewRun | None:
     return (await session.scalars(select(ReviewRun).where(ReviewRun.check_run_id == check_run_id).limit(1))).first()
+
+
+async def stale_awaiting_runs(session: AsyncSession, before: datetime, limit: int = 500) -> list[ReviewRun]:
+    stmt = (
+        select(ReviewRun)
+        .where(ReviewRun.status == "awaiting_approval", ReviewRun.updated_at < before)
+        .order_by(ReviewRun.updated_at)
+        .limit(limit)
+    )
+    return list((await session.scalars(stmt)).all())
+
+
+async def privatize_repository(session: AsyncSession, repo_id: int) -> list[str]:
+    """Hide every run of a repository that turned private; returns the trace ids that were public."""
+    await session.execute(update(Repository).where(Repository.id == repo_id).values(private=True))
+    result = await session.execute(
+        update(ReviewRun)
+        .where(ReviewRun.repo_id == repo_id, ReviewRun.public.is_(True))
+        .values(public=False, updated_at=utcnow())
+        .returning(ReviewRun.trace_id)
+    )
+    return [trace_id for trace_id in result.scalars().all() if trace_id]
 
 
 async def replace_findings(session: AsyncSession, run_id: str, findings: list[Finding]) -> None:
@@ -251,3 +298,58 @@ async def recent_public_runs(session: AsyncSession, limit: int = 20) -> list[Rev
 async def findings_for_run(session: AsyncSession, run_id: str) -> list[FindingRecord]:
     stmt = select(FindingRecord).where(FindingRecord.run_id == run_id).order_by(FindingRecord.id)
     return list((await session.scalars(stmt)).all())
+
+
+# ---------------------------------------------------------------- retention (GDPR Art. 5(1)(e))
+async def _count_or_delete(session: AsyncSession, model: Any, condition: Any, *, dry_run: bool) -> int:
+    if dry_run:
+        return int(await session.scalar(select(func.count()).select_from(model).where(condition)) or 0)
+    result = await session.execute(delete(model).where(condition))
+    return int(result.rowcount or 0)  # type: ignore[attr-defined]
+
+
+async def purge_runs(session: AsyncSession, before: datetime, *, dry_run: bool) -> tuple[list[str], int]:
+    """Runs created before ``before`` with their findings (FK cascade); returns the run ids and the findings count."""
+    findings = await session.scalar(
+        select(func.count())
+        .select_from(FindingRecord)
+        .join(ReviewRun, ReviewRun.id == FindingRecord.run_id)
+        .where(ReviewRun.created_at < before)
+    )
+    if dry_run:
+        ids = (await session.scalars(select(ReviewRun.id).where(ReviewRun.created_at < before))).all()
+    else:
+        ids = (
+            (await session.execute(delete(ReviewRun).where(ReviewRun.created_at < before).returning(ReviewRun.id)))
+            .scalars()
+            .all()
+        )
+    return list(ids), int(findings or 0)
+
+
+async def purge_webhook_deliveries(session: AsyncSession, before: datetime, *, dry_run: bool) -> int:
+    return await _count_or_delete(session, WebhookDelivery, WebhookDelivery.received_at < before, dry_run=dry_run)
+
+
+async def purge_uninstalled_installations(session: AsyncSession, before: datetime, *, dry_run: bool) -> int:
+    """Account logins of uninstalled installations (their repositories go with them through the FK cascade)."""
+    condition = Installation.deleted_at.is_not(None) & (Installation.deleted_at < before)
+    return await _count_or_delete(session, Installation, condition, dry_run=dry_run)
+
+
+async def count_audit_entries_before(session: AsyncSession, before: datetime) -> int:
+    """The application cannot delete audit entries (append-only); archival is an operator procedure."""
+    return int(await session.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.ts < before)) or 0)
+
+
+async def finished_checkpoint_threads(session: AsyncSession) -> list[str]:
+    """LangGraph threads (thread id = run id) whose run is final or no longer exists."""
+    rows = await session.execute(
+        text(
+            "SELECT DISTINCT c.thread_id FROM checkpoints c "
+            "LEFT JOIN review_runs r ON r.id = c.thread_id "
+            "WHERE r.id IS NULL OR r.status = ANY(:final)"
+        ),
+        {"final": sorted(TERMINAL)},
+    )
+    return [str(thread_id) for thread_id in rows.scalars().all()]

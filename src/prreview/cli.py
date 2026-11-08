@@ -7,9 +7,13 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from prreview.config import get_settings
 from prreview.logging import configure_logging
+
+if TYPE_CHECKING:
+    from prreview.persistence.audit import AuditAnchor, ChainReport
 
 
 def _api(args: argparse.Namespace) -> int:
@@ -29,16 +33,22 @@ def _api(args: argparse.Namespace) -> int:
 
 def _worker(args: argparse.Namespace) -> int:
     from prreview.observability.errors import init_error_tracking
-    from prreview.queue.app import CONTROL_QUEUE, REVIEW_QUEUE, app
+    from prreview.queue.app import WORKER_QUEUES, app
 
     settings = get_settings()
     configure_logging(settings.log_level, json=settings.environment != "dev")
+    settings.require_secrets("sandbox_shared_secret")
     init_error_tracking(settings, "worker")
 
     async def run() -> None:
         async with app.open_async():
             await app.run_worker_async(
-                queues=[REVIEW_QUEUE, CONTROL_QUEUE], concurrency=args.concurrency, install_signal_handlers=True
+                queues=list(WORKER_QUEUES),
+                concurrency=args.concurrency,
+                install_signal_handlers=True,
+                # Abort running jobs before the container is killed: aborted jobs release their queue locks and
+                # their runs are marked failed (a SIGKILLed job would keep its lock until the stalled-job sweep).
+                shutdown_graceful_timeout=settings.worker_shutdown_timeout_s,
             )
 
     asyncio.run(run())
@@ -109,17 +119,107 @@ def _kill_switch(args: argparse.Namespace) -> int:
     return asyncio.run(run())
 
 
-def _audit_verify(_: argparse.Namespace) -> int:
-    from prreview.persistence.audit import verify_chain
+def _load_anchor(value: str) -> AuditAnchor:
+    from prreview.persistence.audit import AuditAnchor
+
+    text = value if value.lstrip().startswith("{") else Path(value).read_text()
+    return AuditAnchor.from_json(json.loads(text))
+
+
+def _anchor_key() -> str | None:
+    key = get_settings().audit_anchor_key
+    return key.get_secret_value() if key else None
+
+
+def _audit_verify(args: argparse.Namespace) -> int:
+    from prreview.persistence.audit import anchor_signature_problem, verify_anchor, verify_chain
     from prreview.persistence.db import make_engine, make_session_factory
+
+    key = _anchor_key()
+    start = _load_anchor(args.from_anchor) if args.from_anchor else None
+    anchors = [_load_anchor(value) for value in args.anchor]
 
     async def run() -> int:
         engine = make_engine(get_settings())
-        async with make_session_factory(engine)() as session:
-            report = await verify_chain(session)
-        await engine.dispose()
-        print(json.dumps(report.__dict__))
-        return 0 if report.valid else 2
+        try:
+            async with make_session_factory(engine)() as session:
+                report = await verify_chain(session, start=start)
+                results = [
+                    {"id": a.id, "result": await verify_anchor(session, report, a, key=key, start=start)}
+                    for a in anchors
+                ]
+        finally:
+            await engine.dispose()
+        start_problem = anchor_signature_problem(start, key) if start else None
+        valid = report.valid and start_problem is None and all(r["result"] in ("ok", "archived") for r in results)
+        print(json.dumps({**report.__dict__, "valid": valid, "from_anchor": start_problem or "ok", "anchors": results}))
+        return 0 if valid else 2
+
+    return asyncio.run(run())
+
+
+def _anchor_problem(report: ChainReport, entry_id: int | None) -> str | None:
+    if not report.valid:
+        return report.reason or "invalid audit chain"
+    if report.last_id is None:
+        return "no audit entries to anchor"
+    if entry_id is not None and report.last_id != entry_id:
+        return f"audit entry {entry_id} not found"
+    return None
+
+
+def _audit_anchor(args: argparse.Namespace) -> int:
+    from prreview.persistence.audit import anchor_signature_problem, make_anchor, verify_chain
+    from prreview.persistence.db import make_engine, make_session_factory
+
+    key = _anchor_key()
+    start = _load_anchor(args.from_anchor) if args.from_anchor else None
+
+    async def run() -> int:
+        engine = make_engine(get_settings())
+        try:
+            async with make_session_factory(engine)() as session:
+                report = await verify_chain(session, start=start, until_id=args.id)
+        finally:
+            await engine.dispose()
+        problem = _anchor_problem(report, args.id) or (anchor_signature_problem(start, key) if start else None)
+        if problem:
+            print(json.dumps({"error": problem, **report.__dict__}), file=sys.stderr)
+            return 2
+        anchor = json.dumps(make_anchor(report, key=key).to_json(), sort_keys=True)
+        if args.output:
+            args.output.write_text(anchor + "\n")
+        print(anchor)
+        return 0
+
+    return asyncio.run(run())
+
+
+def _purge(args: argparse.Namespace) -> int:
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+    from prreview.persistence.db import make_engine, make_session_factory
+    from prreview.queue.app import build_app
+    from prreview.queue.maintenance import purge_expired_data
+
+    settings = get_settings()
+
+    async def run() -> int:
+        engine = make_engine(settings)
+        queue_app = build_app(settings)
+        try:
+            async with queue_app.open_async(), AsyncPostgresSaver.from_conn_string(settings.database_url) as saver:
+                report = await purge_expired_data(
+                    settings,
+                    make_session_factory(engine),
+                    checkpointer=saver,
+                    jobs=queue_app.job_manager,
+                    dry_run=args.dry_run,
+                )
+        finally:
+            await engine.dispose()
+        print(json.dumps(report))
+        return 0
 
     return asyncio.run(run())
 
@@ -167,7 +267,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("state", choices=["on", "off", "status"])
     p.set_defaults(func=_kill_switch)
 
-    sub.add_parser("audit-verify", help="verify the hash chain of the audit log").set_defaults(func=_audit_verify)
+    p = sub.add_parser("audit-verify", help="verify the hash chain of the audit log (and external anchors)")
+    p.add_argument("--anchor", action="append", default=[], help="anchor JSON or file from audit-anchor (repeatable)")
+    p.add_argument("--from-anchor", help="anchor of the newest archived entry (after audit log archival)")
+    p.set_defaults(func=_audit_verify)
+
+    p = sub.add_parser("audit-anchor", help="export a (signed) anchor of the audit chain head to store off-box")
+    p.add_argument("--id", type=int, default=None, help="anchor this entry instead of the newest one")
+    p.add_argument("--from-anchor", help="anchor of the newest archived entry (after audit log archival)")
+    p.add_argument("--output", type=Path, default=None, help="also write the anchor to this file")
+    p.set_defaults(func=_audit_anchor)
+
+    p = sub.add_parser("purge", help="delete personal data past its retention period (PRIVACY.md)")
+    p.add_argument("--dry-run", action="store_true", help="only count what would be deleted")
+    p.set_defaults(func=_purge)
 
     p = sub.add_parser("eval", help="run the offline benchmark (exit 1 if any case errored, 2 on invalid set-up)")
     p.add_argument("--dataset", type=Path, default=Path("evals/datasets/handcrafted"))

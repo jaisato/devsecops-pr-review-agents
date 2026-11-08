@@ -48,6 +48,7 @@ def test_github_app_manifest_is_least_privilege_and_points_to_webhook():
         "checks": "write",
         "issues": "read",
     }
-    assert set(manifest["default_events"]) == {"pull_request", "check_run", "issue_comment"}
+    # ``repository`` (metadata: read) lets the app hide runs of repositories that turn private.
+    assert set(manifest["default_events"]) == {"pull_request", "check_run", "issue_comment", "repository"}
     page = module.form_page(manifest, "state123", None)
     assert b"https://github.com/settings/apps/new?state=state123" in page and b"&quot;" in page

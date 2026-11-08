@@ -66,6 +66,13 @@ across a restore. Revert to `false` and redeploy to resume.
 sudo docker stop -t 120 "$WORKER"                       # or Coolify: stop the worker service
 ```
 
+On `SIGTERM` the worker stops fetching jobs and gives running reviews `PRREVIEW_WORKER_SHUTDOWN_TIMEOUT_S`
+(default 90 s, keep it below the stop timeout) to finish. Reviews still running are then cancelled: their runs are
+marked `failed`, their check runs show "Review interrupted" and their queue locks are released, so a later push,
+check re-run or `/ai-review rerun` reviews the pull request again. If the worker is killed instead (`docker kill`,
+OOM, host crash), the maintenance sweep fails the lost jobs and releases their locks once the dead worker has
+sent no heartbeat for `PRREVIEW_STALLED_JOB_AFTER_S` (default 10 minutes).
+
 Queued jobs stay in PostgreSQL (`procrastinate_jobs`) and are skipped while level 3 or 4 is on.
 Restart the worker from Coolify (or redeploy) when resolved.
 

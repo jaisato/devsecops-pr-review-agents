@@ -5,6 +5,8 @@ import os
 import pytest
 
 os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")
+# Settings default to prod (strict secret checks); module-level get_settings() calls in tests run as "test".
+os.environ.setdefault("PRREVIEW_ENVIRONMENT", "test")
 
 from prreview.config import Settings
 

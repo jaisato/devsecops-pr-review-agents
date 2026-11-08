@@ -44,6 +44,22 @@ def _accepted(status: str, **extra: Any) -> JSONResponse:
     return JSONResponse({"status": status, **extra}, status_code=202)
 
 
+async def _read_capped_body(request: Request) -> bytes:
+    """Read an unauthenticated body without ever buffering more than ``MAX_BODY_BYTES``."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        if not (declared.isascii() and declared.isdigit()):
+            raise HTTPException(status_code=400, detail="invalid Content-Length")
+        if len(declared) > 12 or int(declared) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="payload too large")
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="payload too large")
+    return bytes(body)
+
+
 @router.post("/webhooks/github")
 async def github_webhook(
     request: Request,
@@ -52,9 +68,7 @@ async def github_webhook(
     x_hub_signature_256: str | None = Header(default=None),
 ) -> JSONResponse:
     settings: Settings = request.app.state.settings
-    body = await request.body()
-    if len(body) > MAX_BODY_BYTES:
-        raise HTTPException(status_code=413, detail="payload too large")
+    body = await _read_capped_body(request)
     if not verify_signature(settings.github_webhook_secret.get_secret_value(), body, x_hub_signature_256):
         log.warning("webhook_bad_signature", delivery=x_github_delivery)
         raise HTTPException(status_code=401, detail="invalid signature")
@@ -189,8 +203,28 @@ async def _on_issue_comment(request: Request, payload: dict[str, Any]) -> str:
         number=int(issue["number"]),
         author=str((comment.get("user") or {}).get("login", "")),
         body=str(comment.get("body", ""))[:2000],
+        private=bool(repository.get("private", True)),
     )
     return "command dispatched"
+
+
+async def _on_repository(request: Request, payload: dict[str, Any]) -> str:
+    """Hide a repository's runs as soon as it turns private (``publicized`` changes nothing automatically)."""
+    if payload.get("action") != "privatized":
+        return "ignored action"
+    repository = payload.get("repository") or {}
+    repo_id = int(repository["id"])
+    async with request.app.state.sessions.begin() as session:
+        trace_ids = await repo.privatize_repository(session, repo_id)
+        # Langfuse cannot unpublish a trace through its SDK: the ids let an operator unpublish or delete them.
+        await append_audit(
+            session,
+            "repository_privatized",
+            {"repo": repository.get("full_name"), "repo_id": repo_id, "public_trace_ids": trace_ids},
+        )
+    if trace_ids:
+        log.warning("public_traces_need_unpublishing", repo_id=repo_id, traces=len(trace_ids))
+    return "privatized"
 
 
 _HANDLERS = {
@@ -199,4 +233,5 @@ _HANDLERS = {
     "pull_request": _on_pull_request,
     "check_run": _on_check_run,
     "issue_comment": _on_issue_comment,
+    "repository": _on_repository,
 }

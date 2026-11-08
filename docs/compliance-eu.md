@@ -20,7 +20,7 @@
 | Art. 9 risk management | Identify, evaluate and mitigate risks continuously | Threat model, evidence-gated severity, budget and quota limits, nightly benchmark and red team | `docs/threat-model.md`, `evals/`, `redteam/` |
 | Art. 10 data governance | Representative, documented evaluation data | Handcrafted, licence-clean benchmark (Python/JS/TS, vulnerable and clean PRs, CWE labels) with documented construction | `evals/datasets/`, `docs/evaluation.md` |
 | Art. 11 technical documentation | Describe the system, its logic and limits | README, architecture, ADRs, prompts versioned in code | `docs/` |
-| Art. 12 record keeping | Automatic, tamper-evident logs over the lifetime | Hash-chained append-only `audit_log` (triggers block UPDATE/DELETE/TRUNCATE), Langfuse traces per run, prompt versions and models in each review's metadata | `persistence/audit.py`, `prreview audit-verify` |
+| Art. 12 record keeping | Automatic, tamper-evident logs over the lifetime | Hash-chained append-only `audit_log` (triggers block UPDATE/DELETE/TRUNCATE for non-owner roles), signed chain-head anchors stored off the database server so truncation and recomputed chains are detected, Langfuse traces per run, prompt versions and models in each review's metadata | `persistence/audit.py`, `prreview audit-anchor`, `prreview audit-verify --anchor`, `docs/runbooks/audit-anchoring.md` |
 | Art. 13 transparency to deployers | Instructions, capabilities, limitations | Review footer, dashboard, `needs verification` labels, evidence types shown per finding | `github/templates/` |
 | Art. 14 human oversight | Ability to understand, override and stop | Approval gate before critical/REQUEST_CHANGES publication (Check Run buttons, `/ai-review` commands), downgrade/discard, per-repository stop, global kill switch, bot never approves PRs | `graph/nodes/approval.py`, `docs/runbooks/kill-switch.md` |
 | Art. 15 accuracy, robustness, cybersecurity | Declared accuracy, resilience to manipulation | Published precision/recall/critical-FP metrics vs baselines, red-team attack success rate (incl. compromised-model mode), spotlighting, deterministic injection detector, closed schemas, output sanitisation and reflection guard, tamper-evident test execution (control test, isolated pytest), gVisor sandbox | `evals/reports/`, `redteam/reports/`, ADR-0005, ADR-0011 |
@@ -42,6 +42,14 @@
   only in the sandbox for the duration of a job.
 - Sub-processors: LLM provider (Gemini API, or Vertex AI in `europe-west4` for EU residency), Langfuse Cloud (EU),
   Hetzner (EU). Paid API tiers are used so prompts are not used for model training.
-- Retention: review runs and findings 12 months; audit log 24 months then exported and archived; Langfuse per plan
-  retention. Public trace links only for public repositories.
+- Retention, enforced by a daily worker job (`prreview purge --dry-run` previews it; periods are
+  `PRREVIEW_RETENTION_*` settings): review runs and findings 12 months; webhook delivery ids, finished queue jobs
+  (which hold commenters' logins and command text) and records of uninstalled installations 30 days; LangGraph
+  checkpoints (file contents) deleted when a run ends or fails, and runs awaiting approval expire after 14 days;
+  backups 35 days; GlitchTip 30 days; Langfuse per project retention. The audit log stays 24 months in the database:
+  the application cannot delete it, the job reports entries past the period and an operator exports, anchors and
+  removes them with the owner role (`docs/runbooks/audit-anchoring.md`).
+- Public trace links only for public repositories; when a repository is made private (`repository.privatized`
+  webhook) its runs leave the public dashboard at once and the ids of already published traces are written to the
+  audit log so the operator can unpublish them (the Langfuse SDK cannot).
 - Data subject requests and contact: see `PRIVACY.md`.

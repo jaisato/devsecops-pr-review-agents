@@ -8,6 +8,8 @@ from prreview.config import Settings, get_settings
 
 REVIEW_QUEUE = "reviews"
 CONTROL_QUEUE = "control"
+MAINTENANCE_QUEUE = "maintenance"
+WORKER_QUEUES = (REVIEW_QUEUE, CONTROL_QUEUE, MAINTENANCE_QUEUE)
 
 
 def build_app(settings: Settings) -> procrastinate.App:
