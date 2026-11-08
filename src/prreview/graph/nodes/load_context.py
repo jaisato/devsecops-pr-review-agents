@@ -121,16 +121,31 @@ async def load_context(state: ReviewState, runtime: Runtime[ReviewContext]) -> d
         errors.append(f"load_context: not analysed beyond the static analysis tools: {'; '.join(gaps)}")
         scratchpad["coverage_gaps"] = gaps
 
+    async def fetch_dependency(path: str, ref: str) -> tuple[str, str | None]:
+        # Lockfiles are routinely larger than the prompt limit; they are only parsed, never sent to an LLM,
+        # so only the gateway's own size cap applies.
+        return path, await ctx.github.get_file_text(pr.owner, pr.repo, path, ref)
+
     dependency_files: dict[str, dict[str, str | None]] = {}
+    unparsed: list[str] = []
     for f in changed:
         if is_dependency_file(f.path) and f.status.value != "removed":
             (_, head), (_, base) = await gather_limited(
-                [lambda p=f.path: fetch(p, pr.head_sha), lambda p=f.path: fetch(p, pr.base_sha)]
+                [lambda p=f.path: fetch_dependency(p, pr.head_sha), lambda p=f.path: fetch_dependency(p, pr.base_sha)]
             )
             dependency_files[f.path] = {"head": head, "base": base}
+            if head is None:
+                unparsed.append(f.path)
+    if unparsed:
+        errors.append(
+            "load_context: dependency analysis (OSV) incomplete, content unavailable or too large: "
+            + ", ".join(unparsed)
+        )
 
     repo_paths = await ctx.github.get_tree_paths(pr.owner, pr.repo, pr.head_sha)
-    manifest_pairs = await gather_limited([lambda p=m: fetch(p, pr.head_sha) for m in MANIFESTS if m in repo_paths])
+    manifest_pairs = await gather_limited(
+        [lambda p=m: fetch_dependency(p, pr.head_sha) for m in MANIFESTS if m in repo_paths]
+    )
     manifests = {p: t for p, t in manifest_pairs if t is not None}
 
     check_run_id = await ctx.github.create_check_run(
