@@ -126,6 +126,16 @@ services:
       PRREVIEW_LANGFUSE_PUBLIC_KEY: ${PRREVIEW_LANGFUSE_PUBLIC_KEY:-}
       PRREVIEW_LANGFUSE_SECRET_KEY: ${PRREVIEW_LANGFUSE_SECRET_KEY:-}
       PRREVIEW_LANGFUSE_BASE_URL: ${PRREVIEW_LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+      # Shutdown, lost-job recovery and retention (PRIVACY.md); the shutdown timeout must stay below
+      # stop_grace_period so aborted jobs release their queue locks.
+      PRREVIEW_WORKER_SHUTDOWN_TIMEOUT_S: ${PRREVIEW_WORKER_SHUTDOWN_TIMEOUT_S:-90}
+      PRREVIEW_STALLED_JOB_AFTER_S: ${PRREVIEW_STALLED_JOB_AFTER_S:-600}
+      PRREVIEW_APPROVAL_TTL_DAYS: ${PRREVIEW_APPROVAL_TTL_DAYS:-14}
+      PRREVIEW_RETENTION_RUNS_DAYS: ${PRREVIEW_RETENTION_RUNS_DAYS:-365}
+      PRREVIEW_RETENTION_DELIVERIES_DAYS: ${PRREVIEW_RETENTION_DELIVERIES_DAYS:-30}
+      PRREVIEW_RETENTION_JOBS_DAYS: ${PRREVIEW_RETENTION_JOBS_DAYS:-30}
+      PRREVIEW_RETENTION_UNINSTALLED_DAYS: ${PRREVIEW_RETENTION_UNINSTALLED_DAYS:-30}
+      PRREVIEW_RETENTION_AUDIT_DAYS: ${PRREVIEW_RETENTION_AUDIT_DAYS:-730}
     # The image HEALTHCHECK probes the api on :8000; the worker has no HTTP listener and Docker
     # restarts it when the process exits.
     healthcheck:
@@ -135,7 +145,8 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
-    # Procrastinate stops fetching jobs on SIGTERM and lets running reviews finish.
+    # On SIGTERM the worker stops fetching jobs and aborts running ones after
+    # PRREVIEW_WORKER_SHUTDOWN_TIMEOUT_S (90 s), so this grace period must stay longer.
     stop_grace_period: 2m
     read_only: true
     tmpfs:
