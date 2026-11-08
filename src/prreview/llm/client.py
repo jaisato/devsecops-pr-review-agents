@@ -125,6 +125,17 @@ class CostMeter:
         return out
 
 
+def _total_usage(attempts: list[Usage]) -> Usage:
+    """What a call cost overall: a retried answer pays for every attempt."""
+    return Usage(
+        model=attempts[-1].model,
+        input_tokens=sum(u.input_tokens for u in attempts),
+        output_tokens=sum(u.output_tokens for u in attempts),
+        cost_usd=round(sum(u.cost_usd for u in attempts), 6),
+        latency_s=sum(u.latency_s for u in attempts),
+    )
+
+
 @dataclass
 class LLMResult[T]:
     value: T
@@ -191,6 +202,7 @@ class LangChainLLM:
         messages = [SystemMessage(content=redact_text(system)), HumanMessage(content=redact_text(user))]
         config = {"run_name": task, "metadata": {"task": task, **(metadata or {})}, "tags": [task, tier]}
         last_error: Exception | None = None
+        attempts: list[Usage] = []
         for attempt in range(2):
             started = time.perf_counter()
             try:
@@ -205,6 +217,7 @@ class LangChainLLM:
                 raise translated from exc
             usage = self._usage(result.get("raw"), tier, time.perf_counter() - started)
             self.meter.record(task, usage)
+            attempts.append(usage)
             parsed = result.get("parsed")
             last_error = result.get("parsing_error")
             if parsed is not None and last_error is None:
@@ -213,7 +226,7 @@ class LangChainLLM:
                 except ValidationError as exc:
                     last_error = exc
                 else:
-                    return LLMResult(value=value, usage=usage)
+                    return LLMResult(value=value, usage=_total_usage(attempts))
             log.warning("llm_parse_failed", task=task, attempt=attempt, error=str(last_error)[:300])
             messages = [
                 *messages,
