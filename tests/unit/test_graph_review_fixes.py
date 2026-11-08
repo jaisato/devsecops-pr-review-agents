@@ -18,10 +18,10 @@ from prreview.domain.models import (
     Language,
 )
 from prreview.graph.nodes._common import DeadlineLLM
-from prreview.graph.nodes.security_review import file_view, plan_groups
+from prreview.graph.nodes.security_review import convert_finding, file_view, plan_groups
 from prreview.llm.client import CostMeter, LangChainLLM, LLMOutputError, LLMUnavailableError, ScriptedLLM
 from prreview.llm.factory import ProviderNotConfiguredError
-from prreview.llm.schemas import ReviewSummary
+from prreview.llm.schemas import LLMFinding, ReviewSummary
 
 # --------------------------------------------------------------------------- gr1: provider errors
 
@@ -185,3 +185,34 @@ def test_slices_over_the_group_limit_are_named():
     groups, skipped = plan_groups(_state(files), max_groups=1)  # type: ignore[arg-type]
     assert len(groups) == 1
     assert skipped == ["big.py, changed lines 393-700", "small.py, all changed lines"]
+
+
+# --------------------------------------------------------------------------- gr4: snapped findings
+
+
+def _raw(**kw: object) -> LLMFinding:
+    fields: dict[str, object] = {
+        "path": "a.py",
+        "line": 6,
+        "title": "SQL injection",
+        "category": "sql_injection",
+        "cwe": "CWE-89",
+        "severity": "high",
+        "confidence": 0.9,
+        "description": "d",
+        "exploit_scenario": "e",
+        "remediation": "r",
+        "suggested_fix": "    safe()",
+        "testable": False,
+    }
+    fields.update(kw)
+    return LLMFinding.model_validate(fields)
+
+
+def test_suggestion_is_dropped_when_the_finding_is_moved_to_another_line():
+    files = {"a.py": {"content": "".join(f"l{i}\n" for i in range(1, 21)), "added_lines": [10, 11], "symbols": []}}
+    moved, _ = convert_finding(_raw(line=8, end_line=9), files, {})
+    assert moved is not None and moved.location.start_line == 10
+    assert moved.suggestion is None and moved.location.end_line is None
+    kept, _ = convert_finding(_raw(line=10, end_line=11), files, {})
+    assert kept is not None and kept.suggestion == "    safe()" and kept.location.end_line == 11

@@ -192,7 +192,11 @@ def convert_finding(
     cwe = normalize_cwe(raw.cwe)
     if cwe is None:
         return None, f"invalid CWE {raw.cwe!r}"
-    end_line = raw.end_line if raw.end_line and raw.end_line >= line and raw.end_line - line <= 30 else None
+    # A range or fix written for raw.line does not apply to the changed line the finding was moved to.
+    snapped = line != raw.line
+    end_line = (
+        raw.end_line if not snapped and raw.end_line and raw.end_line >= line and raw.end_line - line <= 30 else None
+    )
     probe = Finding(
         id="probe",
         source=FindingSource.LLM,
@@ -230,7 +234,7 @@ def convert_finding(
         snippet=redact_text(snippet) if snippet else None,
         remediation=raw.remediation,
         suggestion=raw.suggested_fix
-        if end_line is None or all(n in changed for n in range(line, end_line + 1))
+        if not snapped and (end_line is None or all(n in changed for n in range(line, end_line + 1)))
         else None,
         evidence=evidence,
         related_ids=confirmed,
