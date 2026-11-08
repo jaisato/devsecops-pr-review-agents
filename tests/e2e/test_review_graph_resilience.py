@@ -245,6 +245,27 @@ async def test_server_error_is_not_retried_into_a_duplicate_review(settings):
     assert len(attempts) == 1 and gh.reviews == []
 
 
+# --------------------------------------------------------------------------- gr10
+
+
+async def test_dismissed_findings_hint_is_spotlighted(settings):
+    store = InMemoryStore()
+    await store.aput(("suppressions", "42"), "0" * 20, {"fingerprint": "0" * 20, "by": "maintainer", "pr": 3})
+    await store.aput(
+        ("suppressions", "42"),
+        "1" * 20,
+        {"fingerprint": "1" * 20, "by": "maintainer", "pr": 3, "title": "Weak hash", "path": "app/x.py", "cwe": []},
+    )
+    gh, llm = sqli_github(), sqli_llm()
+    ctx, graph, _ = _build(settings, gh, llm, store=store)
+    await run_review(graph, ctx, Tracing(settings), run_id="run-gr10", pr=PR)
+
+    prompt = next(c["user"] for c in llm.calls if c["task"] == "security_review")
+    block = re.search(r"<untrusted_dismissed_findings[^>]*>\n(.*?)\n</untrusted_dismissed", prompt, re.DOTALL)
+    assert block is not None and block.group(1) == "- Weak hash (app/x.py)"
+    assert "(, )" not in prompt
+
+
 # --------------------------------------------------------------------------- gr11
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -12,6 +13,7 @@ from githubkit.response import Response
 from langchain_core.exceptions import ModelRefusalError
 from langchain_core.messages import AIMessage
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError, GoogleRateLimitError
+from langgraph.store.memory import InMemoryStore
 from pydantic import SecretStr
 
 from prreview.domain.models import (
@@ -27,7 +29,7 @@ from prreview.domain.models import (
 )
 from prreview.graph.nodes._common import DeadlineLLM
 from prreview.graph.nodes.evidence_gate import apply_evidence_policy, decide
-from prreview.graph.nodes.security_review import convert_finding, file_view, plan_groups
+from prreview.graph.nodes.security_review import _suppressed, convert_finding, file_view, plan_groups
 from prreview.graph.nodes.synthesizer import _http_status
 from prreview.llm.client import CostMeter, LangChainLLM, LLMOutputError, LLMUnavailableError, ScriptedLLM
 from prreview.llm.factory import ProviderNotConfiguredError
@@ -296,3 +298,18 @@ def test_http_status_of_github_errors():
     wrapped.__cause__ = _request_failed(502)
     assert _http_status(wrapped) == 502
     assert _http_status(TimeoutError()) is None
+
+
+# --------------------------------------------------------------------------- gr10: dismissed hints
+
+
+async def test_dismissed_hint_uses_stored_details_and_skips_bare_fingerprints():
+    store = InMemoryStore()
+    await store.aput(("suppressions", "42"), "a" * 20, {"fingerprint": "a" * 20, "by": "m", "pr": 1})
+    await store.aput(
+        ("suppressions", "42"),
+        "b" * 20,
+        {"fingerprint": "b" * 20, "by": "m", "pr": 1, "title": "SQL injection", "path": "app/db.py", "cwe": ["CWE-89"]},
+    )
+    hints = await _suppressed(SimpleNamespace(store=store), 42)  # type: ignore[arg-type]
+    assert hints == ["SQL injection (app/db.py, CWE-89)"]

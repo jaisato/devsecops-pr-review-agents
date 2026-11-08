@@ -108,12 +108,20 @@ def plan_groups(state: ReviewState, max_groups: int) -> tuple[list[FileGroup], l
 
 
 async def _suppressed(runtime: Runtime[ReviewContext], repo_id: int) -> list[str]:
+    """Findings maintainers dismissed in this repository, as hints for the agent."""
     if runtime.store is None:
         return []
     items = await runtime.store.asearch(("suppressions", str(repo_id)), limit=50)
-    return [
-        f"{item.value.get('title', '')} ({item.value.get('path', '')}, {item.value.get('cwe', '')})" for item in items
-    ]
+    hints: list[str] = []
+    for item in items:
+        title = str(item.value.get("title") or "").strip()
+        if not title:
+            continue  # dismissed by fingerprint only: nothing to tell the agent
+        cwe = item.value.get("cwe") or []
+        cwe_text = ", ".join(str(c) for c in cwe) if isinstance(cwe, list) else str(cwe)
+        details = ", ".join(part for part in (str(item.value.get("path") or ""), cwe_text) if part)
+        hints.append(f"{title} ({details})" if details else title)
+    return hints
 
 
 async def plan_security(state: ReviewState, runtime: Runtime[ReviewContext]) -> dict[str, Any]:
