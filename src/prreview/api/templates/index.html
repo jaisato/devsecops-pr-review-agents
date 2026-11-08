@@ -6,7 +6,7 @@
   <a class="btn" href="{{ install_url }}">Install the GitHub App</a>
   <a class="btn secondary" href="{{ allowlist_url }}">Request allowlisting</a>
 </p>
-<p class="lead">Found a security problem in this service? Please report it privately to the <a href="{{ request.app.state.security_contact }}">security contact</a>.</p>
+{% if security_contact %}<p class="lead">Found a security problem in this service? Please report it privately to the <a href="{{ security_contact }}">security contact</a>.</p>{% endif %}
 {% include "_stats.html" %}
 
 {% if evals %}

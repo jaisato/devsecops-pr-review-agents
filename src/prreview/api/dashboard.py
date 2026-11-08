@@ -41,6 +41,7 @@ async def index(request: Request) -> HTMLResponse:
             "evals": _eval_summary(),
             "install_url": f"https://github.com/apps/{settings.github_app_slug}/installations/new",
             "allowlist_url": request.app.state.allowlist_request_url,
+            "security_contact": request.app.state.security_contact,
         },
     )
 
