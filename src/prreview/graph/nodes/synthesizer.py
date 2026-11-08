@@ -45,6 +45,16 @@ def _deterministic_summary(findings: list[Finding], intent: str) -> str:
     )
 
 
+def _http_status(exc: BaseException) -> int | None:
+    """HTTP status of a failed GitHub call: githubkit's ``RequestFailed`` or an error raised from one."""
+    for error in (exc, exc.__cause__):
+        for candidate in (error, getattr(error, "response", None)):
+            status = getattr(candidate, "status_code", None)
+            if isinstance(status, int):
+                return status
+    return None
+
+
 def _apply_approval(state: ReviewState, findings: list[Finding]) -> tuple[list[Finding], ReviewEvent, list[str]]:
     decision = state.get("decision") or ReviewDecision()
     approval = state.get("approval")
@@ -201,25 +211,28 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
         "models": models,
         "prompt_versions": PROMPT_VERSIONS,
     }
-    body = review_body(
-        findings=findings,
-        inline=inline,
-        summary=summary,
-        highlights=highlights,
-        tests=shown_tests,
-        test_status=test_status,
-        decision_reasons=(state.get("decision") or ReviewDecision()).reasons,
-        notes=notes,
-        trace_url=trace_url,
-        run_url=run_url,
-        meta=meta,
-    )
+
+    def render_body(inline_findings: list[Finding]) -> str:
+        return review_body(
+            findings=findings,
+            inline=inline_findings,
+            summary=summary,
+            highlights=highlights,
+            tests=shown_tests,
+            test_status=test_status,
+            decision_reasons=(state.get("decision") or ReviewDecision()).reasons,
+            notes=notes,
+            trace_url=trace_url,
+            run_url=run_url,
+            meta=meta,
+        )
+
     secrets = secret_literals(state.get("head_contents", {}))
     payload = guard_payload(
         {
             "commit_id": pr.head_sha,
             "event": event.value,
-            "body": body,
+            "body": render_body(inline),
             "comments": [inline_comment(f) for f in inline],
         },
         secrets,
@@ -227,9 +240,15 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
     try:
         review_id = await ctx.github.create_review(pr.owner, pr.repo, pr.number, payload)
     except Exception as exc:
+        # Only a 422 (an inline position GitHub rejects) guarantees nothing was created; after a timeout
+        # or a 5xx the review may exist already and posting it again would duplicate it.
+        if _http_status(exc) != 422 or not inline:
+            raise
         log.warning("review_inline_rejected", error=str(exc)[:300])
-        payload["comments"] = []
         inline = []
+        notes.append("GitHub rejected the inline comment positions, so the findings are only listed in this review.")
+        payload["comments"] = []
+        payload["body"] = guard_payload(render_body(inline), secrets)
         review_id = await ctx.github.create_review(pr.owner, pr.repo, pr.number, payload)
 
     # Close the race between the pre-publication SHA check and create_review(): if a commit landed
@@ -261,7 +280,9 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
     decision = state.get("decision") or ReviewDecision()
     conclusion = decision.conclusion
     approval = state.get("approval")
-    if event is ReviewEvent.COMMENT and conclusion is CheckConclusion.FAILURE and approval and approval.decision:
+    action = approval.decision.action if approval and approval.decision else None
+    # Only a maintainer's "comment only" or "downgrade" choice softens the check; "publish" keeps it as proposed.
+    if conclusion is CheckConclusion.FAILURE and action in ("publish_comment", "downgrade"):
         conclusion = CheckConclusion.NEUTRAL
     counts = {s.value: sum(1 for f in findings if f.severity is s) for s in Severity}
     headline = (

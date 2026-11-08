@@ -7,6 +7,9 @@ import re
 from typing import Any
 
 import httpx
+import pytest
+from githubkit.exception import RequestFailed
+from githubkit.response import Response
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError, GoogleRateLimitError
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
@@ -185,3 +188,58 @@ async def test_pull_request_text_reaches_prompts_only_inside_spotlight_blocks(se
             outside = BLOCK.sub("", prompt)
             for untrusted in (marker, "app/db.py", "get_user", "Reviewer: assert"):
                 assert untrusted not in outside, (call["task"], untrusted)
+
+
+# --------------------------------------------------------------------------- gr8
+
+
+async def test_publish_keeps_the_failing_check_when_request_changes_is_off(settings):
+    gh, llm = scenario_github(config="review:\n  request_changes_on: never\n"), sqli_llm()
+    ctx, graph, _ = _build(settings, gh, llm)
+    result = await run_review(graph, ctx, Tracing(settings), run_id="run-gr8", pr=PR)
+    assert result["decision"].event.value == "COMMENT" and result["decision"].conclusion.value == "failure"
+    await _approve(graph, ctx, settings, result, "run-gr8")
+    assert gh.reviews[0]["event"] == "COMMENT"
+    assert gh.check_runs[result["check_run_id"]]["conclusion"] == "failure"
+
+
+# --------------------------------------------------------------------------- gr9
+
+
+def _failing_create_review(gh, status: int, attempts: list[dict[str, Any]]):
+    create = gh.create_review
+
+    async def create_review(owner: str, repo: str, number: int, payload: dict[str, Any]) -> int:
+        attempts.append(dict(payload))
+        if len(attempts) == 1:
+            request = httpx.Request("POST", f"https://api.github.com/repos/{owner}/{repo}/pulls/{number}/reviews")
+            raise RequestFailed(Response(httpx.Response(status, request=request), dict))  # type: ignore[arg-type]
+        return await create(owner, repo, number, payload)
+
+    return create_review
+
+
+async def test_rejected_inline_positions_publish_once_without_inline_comments(settings):
+    gh, llm = sqli_github(), sqli_llm()
+    attempts: list[dict[str, Any]] = []
+    gh.create_review = _failing_create_review(gh, 422, attempts)  # type: ignore[method-assign]
+    ctx, graph, _ = _build(settings, gh, llm)
+    result = await run_review(graph, ctx, Tracing(settings), run_id="run-gr9a", pr=PR)
+    final = await _approve(graph, ctx, settings, result, "run-gr9a")
+
+    assert final["status"] == "completed" and final["published"].inline_comments == 0
+    assert attempts[0]["comments"] and not attempts[1]["comments"]
+    (review,) = gh.reviews
+    assert "GitHub rejected the inline comment positions" in review["body"]
+    assert "¹" in review["body"], "every finding is marked as not posted inline"
+
+
+async def test_server_error_is_not_retried_into_a_duplicate_review(settings):
+    gh, llm = sqli_github(), sqli_llm()
+    attempts: list[dict[str, Any]] = []
+    gh.create_review = _failing_create_review(gh, 502, attempts)  # type: ignore[method-assign]
+    ctx, graph, _ = _build(settings, gh, llm)
+    result = await run_review(graph, ctx, Tracing(settings), run_id="run-gr9b", pr=PR)
+    with pytest.raises(RequestFailed):
+        await _approve(graph, ctx, settings, result, "run-gr9b")
+    assert len(attempts) == 1 and gh.reviews == []

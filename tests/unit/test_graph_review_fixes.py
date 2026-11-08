@@ -7,6 +7,8 @@ import re
 
 import httpx
 import pytest
+from githubkit.exception import RequestFailed
+from githubkit.response import Response
 from langchain_core.exceptions import ModelRefusalError
 from langchain_core.messages import AIMessage
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError, GoogleRateLimitError
@@ -26,6 +28,7 @@ from prreview.domain.models import (
 from prreview.graph.nodes._common import DeadlineLLM
 from prreview.graph.nodes.evidence_gate import apply_evidence_policy, decide
 from prreview.graph.nodes.security_review import convert_finding, file_view, plan_groups
+from prreview.graph.nodes.synthesizer import _http_status
 from prreview.llm.client import CostMeter, LangChainLLM, LLMOutputError, LLMUnavailableError, ScriptedLLM
 from prreview.llm.factory import ProviderNotConfiguredError
 from prreview.llm.schemas import LLMFinding, ReviewSummary
@@ -277,3 +280,19 @@ def test_disputed_deterministic_finding_does_not_request_changes():
     assert decision.conclusion.value == "failure" and decision.needs_approval
     undisputed = decide([secret.model_copy(update={"needs_verification": False})], RepoConfig())
     assert undisputed.event.value == "REQUEST_CHANGES"
+
+
+# --------------------------------------------------------------------------- gr9: 422 detection
+
+
+def _request_failed(status: int) -> RequestFailed:
+    request = httpx.Request("POST", "https://api.github.com/repos/acme/shop/pulls/7/reviews")
+    return RequestFailed(Response(httpx.Response(status, request=request), dict))  # type: ignore[arg-type]
+
+
+def test_http_status_of_github_errors():
+    assert _http_status(_request_failed(422)) == 422
+    wrapped = RuntimeError("wrapped")
+    wrapped.__cause__ = _request_failed(502)
+    assert _http_status(wrapped) == 502
+    assert _http_status(TimeoutError()) is None
