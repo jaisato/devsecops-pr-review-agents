@@ -63,7 +63,7 @@ sudo docker exec prreview-restore-drill psql -U prreview -d prreview -c \
           (SELECT count(*) FROM audit_log) AS audit_entries, (SELECT max(ts) FROM audit_log) AS last_audit_event;"
 sudo docker run --rm --network container:prreview-restore-drill \
   -e PRREVIEW_DATABASE_URL="postgresql://prreview:$PW@127.0.0.1:5432/prreview" \
-  ghcr.io/jaisato/devsecops-pr-review-agents/app:<current-tag> prreview audit-verify   # "valid": true
+  ghcr.io/jaisato/devsecops-pr-review-agents/app:<current-tag> audit-verify   # ENTRYPOINT is prreview; "valid": true
 
 sudo docker rm -f prreview-restore-drill && cd ~ && rm -rf ~/restore && unset PW
 ```

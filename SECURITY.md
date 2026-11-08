@@ -1,9 +1,14 @@
 # Security policy
 
 ## Reporting a vulnerability
-Please report vulnerabilities privately through
-[GitHub Security Advisories](https://github.com/jaisato/devsecops-pr-review-agents/security/advisories/new).
-Do not open public issues for security problems.
+Report vulnerabilities privately. Do not open public issues, discussions or pull requests for security problems.
+
+- **While this repository is private** (now): e-mail the maintainer at the address shown on the GitHub profile
+  [@jaisato](https://github.com/jaisato), subject `SECURITY: devsecops-pr-review-agents`, with the affected component,
+  version or image digest, reproduction steps and impact. The deployed service links this contact from its dashboard.
+- **Once the repository is public**, private vulnerability reporting will be enabled: then use
+  [GitHub Security Advisories](https://github.com/jaisato/devsecops-pr-review-agents/security/advisories/new).
+  E-mail keeps working.
 
 - Acknowledgement within 3 working days, triage within 7 days.
 - Coordinated disclosure: we agree a publication date with you (90 days by default).
@@ -19,14 +24,17 @@ Out of scope: findings produced by the reviewer about *your* code (open a normal
 third-party services (report them to the vendor).
 
 ## Supported versions
-Only the latest release (`main`) receives security fixes.
+Only the latest release (the newest `v*` tag) receives security fixes.
 
 ## Supply chain
-Images are signed with Sigstore (keyless) and ship SBOMs (CycloneDX) and build-provenance attestations:
+Release images are built from `v*` tags whose CI passed, scanned with Trivy before they are pushed (no fixable critical
+vulnerabilities) and carry BuildKit SBOM and provenance attestations; each release run also keeps CycloneDX SBOMs.
+Keyless Sigstore signatures (public Rekor transparency log) and GitHub build-provenance attestations are only created
+while this repository is public, so verification is available for releases built after it became public:
 
 ```bash
-cosign verify ghcr.io/jaisato/devsecops-pr-review-agents/app:latest \
-  --certificate-identity-regexp 'https://github.com/jaisato/devsecops-pr-review-agents/.github/workflows/release.yml@.*' \
+cosign verify ghcr.io/jaisato/devsecops-pr-review-agents/app:<version> \
+  --certificate-identity-regexp '^https://github\.com/jaisato/devsecops-pr-review-agents/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/jaisato/devsecops-pr-review-agents/app:latest --repo jaisato/devsecops-pr-review-agents
+gh attestation verify oci://ghcr.io/jaisato/devsecops-pr-review-agents/app:<version> --repo jaisato/devsecops-pr-review-agents
 ```

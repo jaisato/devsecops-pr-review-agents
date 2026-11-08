@@ -8,8 +8,10 @@ App webhook URL**. Plan about two hours. Placeholders: `<domain>`, `<app_ip>`, `
 
 - Hetzner Cloud project with a read/write API token; Object Storage credentials for backups.
 - DNS zone for `<domain>`; administrator public IPs (`admin_cidrs`); an ed25519 SSH key.
-- Images on GHCR (public packages): `app`, `sandbox-runner`, `sandbox-tools`, `sandbox-python`,
-  `sandbox-node` under `ghcr.io/jaisato/devsecops-pr-review-agents/`.
+- Release images on GHCR, published from a `v*` tag by the [release pipeline](#release-pipeline):
+  `app`, `sandbox-runner`, `sandbox-tools`, `sandbox-python`, `sandbox-node` under
+  `ghcr.io/jaisato/devsecops-pr-review-agents/`. Packages pushed from a private repository are
+  private: make them public or give both VMs a pull credential ([GHCR access](#ghcr-access)).
 - GitHub App registered (private key downloaded), Gemini API key (billing-enabled project) or a
   Vertex AI project, Langfuse Cloud (EU) project keys, an SMTP relay for GlitchTip.
 
@@ -42,7 +44,14 @@ sudo docker info --format '{{.ServerVersion}} {{json .Runtimes}}'
 ```
 
 App VM only: `sudo docker ps --format '{{.Names}}' | grep coolify` lists `coolify`, `coolify-db`,
-`coolify-redis`, `coolify-realtime` and `coolify-proxy`.
+`coolify-redis`, `coolify-realtime` and `coolify-proxy`, and the runner may not open connections to
+it (the Hetzner firewall does not filter the private network):
+
+```bash
+systemctl is-active prreview-app-firewall          # active
+sudo iptables -S INPUT | grep 10.0.1.3             # -A INPUT -s 10.0.1.3/32 -m conntrack --ctstate NEW -j DROP
+sudo iptables -S DOCKER-USER | grep 10.0.1.3       # same rule for container ports (Coolify 8000/6001/6002)
+```
 
 Runner VM only:
 
@@ -64,7 +73,10 @@ sed "s/^PRREVIEW_SANDBOX_SHARED_SECRET=.*/PRREVIEW_SANDBOX_SHARED_SECRET=$SECRET
 ssh ops@<runner_ip> 'sudo systemctl start prreview-runner && sudo prreview-verify-runner-isolation'
 ```
 
-All isolation checks must print `PASS`. Pin sandbox image tags in `runner.env` for production.
+All isolation checks must print `PASS` (one of them confirms that the app VM drops connections
+from the runner). Pin sandbox image tags in `runner.env` for production.
+With private GHCR packages, log in on the runner first ([GHCR access](#ghcr-access)); otherwise
+`prreview-runner-preflight` stops with "cannot pull".
 
 ## 4. Coolify
 
@@ -86,6 +98,13 @@ Coolify (locked). Sources:
 | `PRREVIEW_SANDBOX_SHARED_SECRET` | step 3 |
 | `POSTGRES_PASSWORD`, `PRREVIEW_DATABASE_URL` | `openssl rand -hex 32`, same password in both |
 | `PRREVIEW_SANDBOX_URL` | `terraform output -raw sandbox_url` |
+
+The compose file passes each secret only to the process that uses it: `api` gets the webhook
+secret, `worker` the GitHub App private key and the LLM, Langfuse and sandbox secrets, `migrate`
+only the database URL. A Vertex AI service-account file is mounted into `worker` only.
+`PRREVIEW_ALLOWLIST_REQUEST_URL` and `PRREVIEW_SECURITY_CONTACT` are the dashboard's public links:
+while the repository is private they must point to a page outsiders can open (see
+`app.env.example`).
 
 ## 6. Migrate and first deploy
 
@@ -116,14 +135,100 @@ GitHub -> Settings -> Developer settings -> GitHub Apps -> the App:
 - Install the App on a test repository, allow-list it ([allowlist.md](allowlist.md)), open a pull
   request and confirm the check run, the review comment and the Langfuse trace.
 
+## Release pipeline
+
+`.github/workflows/release.yml` runs for `v*` tags and manually (*Run workflow*, choosing the tag).
+It first waits up to 30 minutes for a successful `ci` run of the tagged commit and fails without
+one. Then, for each of the five images: build into the runner's local image store, scan that image
+with Trivy (fails on fixable critical vulnerabilities), push it as `sha-<commit>` with BuildKit SBOM
+and provenance attestations, check that the pushed layers are the scanned ones, sign and attest the
+digest (public repository only, see below) and only then point `vX.Y.Z` and `latest` at that digest
+(pre-release tags such as `v1.4.0-rc.1` leave `latest` alone). The job summary lists the digests.
+
+1. Merge to `main` and wait for the green `ci` run of the merge commit: tag only such commits.
+2. `git tag -s v1.4.0 <commit> && git push origin v1.4.0`. Never move or reuse a pushed tag.
+3. With `COOLIFY_DEPLOY_ENABLED`, the `deploy` job deploys the tag once all images are published.
+
+Settings -> Secrets and variables -> Actions (everything is off until the variables are set):
+
+| Name | Kind | Effect |
+| --- | --- | --- |
+| `RELEASE_ENABLED` | variable `true` | Builds, scans and publishes the images; unset, the workflow skips every job. |
+| `COOLIFY_DEPLOY_ENABLED` | variable `true` | Runs the `deploy` job for release tags. |
+| `COOLIFY_DEPLOY_WEBHOOK` | `production` environment secret | `https://coolify.<domain>/api/v1/deploy?uuid=<resource-uuid>&force=false` |
+| `COOLIFY_API_TOKEN` | `production` environment secret | Coolify API token with the **deploy** permission only. |
+| `COOLIFY_SERVICE_UUID` | variable, optional | Deploy by digest: the job first sets `PRREVIEW_IMAGE_TAG=<tag>@<digest>` and `PRREVIEW_RELEASE=<tag>` through the Coolify API. Needs a token with **write** permission, which can change every resource of the team; leave it unset unless you accept that. |
+| `ENABLE_SCORECARD` | variable `true` | OpenSSF Scorecard; only once the repository is public. |
+
+Without `COOLIFY_SERVICE_UUID`, Coolify deploys its current `PRREVIEW_IMAGE_TAG`: `latest` follows
+the newest release (moved only after the scan and the signature). To pin exactly, set
+`PRREVIEW_IMAGE_TAG=<tag>@sha256:<digest>` in Coolify with the digest from the job summary.
+
+The `production` environment cannot have required reviewers while the repository is private on
+GitHub Pro (they need a public repository or GitHub Enterprise). Instead set **Deployment branches
+and tags** to the tag pattern `v*`, so only release tags can read its secrets, and protect `v*`
+tags with a ruleset (creation, update and deletion restricted to maintainers). Add required
+reviewers once the repository is public.
+
+Keyless Sigstore signatures are written to the public Rekor transparency log together with the
+repository and workflow identity, and GitHub provenance attestations need a public repository on
+personal plans. Both steps therefore run only when the event says the repository is public; private
+releases keep the BuildKit SBOM and provenance attestations in the registry and the CycloneDX SBOM
+artifacts of the run. Verification: [SECURITY.md](../../SECURITY.md#supply-chain).
+
+## GHCR access
+
+The app VM (Coolify pulls `app` as root) and the runner VM (root pulls `sandbox-runner` and the
+sandbox images in `prreview-runner-preflight`) must be able to pull the images. Packages pushed
+from a private repository are private. Choose one:
+
+1. **Public packages** (possible while the repository stays private): GitHub -> profile ->
+   Packages -> each of the five packages -> Package settings -> Change visibility -> Public.
+   Anyone can then pull the images, which contain the application code, and a public package cannot
+   be made private again.
+2. **Private packages and a read-only pull credential on both VMs.** The Container registry
+   accepts classic personal access tokens only: create one with just `read:packages` and an expiry,
+   preferably for a dedicated machine account that has *Read* access to these five packages only
+   (Package settings -> Manage access); a token of your own account can read all your packages.
+   Log in as root on each VM, passing the token on stdin:
+
+   ```bash
+   read -rsp 'GHCR token: ' T && echo
+   for ip in <app_ip> <runner_ip>; do
+     printf '%s' "$T" | ssh "ops@$ip" 'sudo docker login ghcr.io -u <account> --password-stdin'
+   done
+   unset T
+   ```
+
+   The credential lives only in `/root/.docker/config.json` (mode 0600), used by the Docker CLI
+   for pulls. Never put it into `runner.env` or another container environment (`sandbox-runner`
+   reads `runner.env`); the gVisor sandboxes never see it. Root on the runner (a sandbox escape)
+   could read it, which is why it must be read-only and limited to these packages. Rotate it with
+   the other secrets ([secret-rotation.md](secret-rotation.md)) by logging in again.
+
+## When the repository becomes public
+
+1. Releases built afterwards are signed and attested automatically. Re-run the release for the
+   current tag (*Run workflow* on the tag) to publish a signed digest of it.
+2. Set `ENABLE_SCORECARD=true`.
+3. Add required reviewers to the `production` environment.
+4. Settings -> Code security: enable **Private vulnerability reporting** (SECURITY.md announces it),
+   then set `PRREVIEW_SECURITY_CONTACT` to
+   `https://github.com/jaisato/devsecops-pr-review-agents/security/advisories/new` and
+   `PRREVIEW_ALLOWLIST_REQUEST_URL` to the issue form
+   `https://github.com/jaisato/devsecops-pr-review-agents/issues/new?template=allowlist-request.yml`
+   in Coolify, and redeploy.
+5. The GitHub App's homepage (`url`) may now point at the repository instead of the dashboard
+   ([github-app/README.md](../../github-app/README.md)).
+
 ## Upgrades
 
-**Application.** CI pushes images and calls the Coolify deploy webhook; Coolify pulls, runs
-`migrate`, then recreates `api` and `worker` (the worker gets 2 minutes to finish running jobs).
-Before releases with migrations run **Back up now** on the `postgres` backup schedule. Verify
-`/healthz`, GlitchTip and a test PR. Rollback: set `PRREVIEW_IMAGE_TAG` to the previous tag and
-redeploy; migrations are forward-only, so a schema rollback means a restore
-([backup-restore.md](backup-restore.md)).
+**Application.** Tag a release ([release pipeline](#release-pipeline)); the `deploy` job calls the
+Coolify deploy webhook; Coolify pulls, runs `migrate`, then recreates `api` and `worker` (the worker
+gets 2 minutes to finish running jobs). Before tagging a release with migrations, run **Back up
+now** on the `postgres` backup schedule. Verify `/healthz`, GlitchTip and a test PR. Rollback: set
+`PRREVIEW_IMAGE_TAG` to the previous tag (or `<tag>@<digest>`) and redeploy; migrations are
+forward-only, so a schema rollback means a restore ([backup-restore.md](backup-restore.md)).
 
 **Runner** (stateless):
 

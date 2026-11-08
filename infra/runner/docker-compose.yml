@@ -11,7 +11,7 @@
 #                 bridge network.
 #
 # Files next to this compose file:
-#   .env          PRIVATE_IP and DOCKER_GID, written by cloud-init (no secrets)
+#   .env          PRIVATE_IP, DOCKER_GID and APP_PRIVATE_IP, written by cloud-init (no secrets)
 #   runner.env    runtime settings incl. PRREVIEW_SANDBOX_SHARED_SECRET (mode 0600, operator-managed)
 #   squid.conf    egress allow-list
 name: prreview-runner

@@ -16,8 +16,12 @@ sandbox load and abuse under control (and is the human oversight point for new u
   Exhaustion is audited as `quota_exhausted`.
 - **Monthly LLM budget** (`PRREVIEW_MONTHLY_LLM_BUDGET_USD`, all installations): once the
   month-to-date cost reaches it, reviews continue with static analysis only until the next month.
-- Non-allow-listed users are pointed to the request form
-  `https://github.com/jaisato/devsecops-pr-review-agents/issues/new?template=allowlist-request.yml`.
+- Non-allow-listed users are pointed to `PRREVIEW_ALLOWLIST_REQUEST_URL` (the dashboard's *Request
+  allowlisting* button). Its default, the issue form
+  `https://github.com/jaisato/devsecops-pr-review-agents/issues/new?template=allowlist-request.yml`,
+  opens for outsiders only once the repository is public; until then the setting points to the
+  maintainer's public contact ([app.env.example](../../infra/coolify/app.env.example)) and requests
+  arrive by e-mail.
 
 Helpers on the app VM (`ssh ops@<app_ip>`):
 
@@ -31,7 +35,7 @@ sql() { sudo docker exec -i "$PG" psql -U prreview -d prreview -v ON_ERROR_STOP=
 
 ## Handle an allow-list request
 
-1. Triage the issue (label `allowlist-request`) within two working days:
+1. Triage the issue (label `allowlist`) or the e-mail request within two working days:
    - the requester is an owner/admin of the account (organization membership is public or the
      request comes from an org owner);
    - the App is already installed: `sql "SELECT id, account_login, created_at FROM installations WHERE lower(account_login) = lower('<login>');"`

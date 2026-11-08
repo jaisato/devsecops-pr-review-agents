@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/jaisato/devsecops-pr-review-agents/security/advisories/new
-    about: Please report vulnerabilities privately (see SECURITY.md).
+    url: https://github.com/jaisato/devsecops-pr-review-agents/security/policy
+    about: Do not open an issue. Report it privately as described in the security policy.

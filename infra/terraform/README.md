@@ -19,17 +19,21 @@ and in `/opt/prreview-runner/runner.env` (runner VM), both installed by an opera
 Both VMs are configured by cloud-init ([`../cloud-init`](../cloud-init)): non-root admin user with
 sudo, SSH key-only (ed25519, no root login), Fail2Ban, unattended-upgrades, chrony (Hetzner NTP),
 kernel sysctls (unprivileged BPF disabled), Docker Engine from Docker's apt repository with log
-rotation, and the Beszel agent bound to the private IP.
+rotation, host firewall rules for the private network, and the Beszel agent bound to the private IP.
 
 ## Security model in one paragraph
 
 Docker publishes ports through iptables and bypasses ufw, so the **Hetzner firewall is the
-perimeter**: on the app VM only Traefik (80/443) and SSH from `admin_cidrs` are reachable; Coolify's
-own ports (8000/6001/6002) and Traefik's dashboard (8080) stay closed. Hetzner firewalls do not
-filter **private-network** traffic, so the runner restricts it on the host: the `sandbox-runner`
-port is published on `10.0.1.3` only and the `DOCKER-USER` chain accepts it from the app VM
-(`10.0.1.2`) only; no container may reach the metadata service `169.254.169.254`. `user_data` is
-stored in the Terraform state and readable via the metadata service, so it never contains secrets.
+perimeter towards the internet**: on the app VM only Traefik (80/443) and SSH from `admin_cidrs`
+are reachable from it; Coolify's own ports (8000/6001/6002) and Traefik's dashboard (8080) are not.
+Hetzner firewalls do not filter **private-network** traffic, so both VMs filter it on the host. The
+runner publishes the `sandbox-runner` port on `10.0.1.3` only, its `DOCKER-USER` chain accepts it
+from the app VM (`10.0.1.2`) only and no container may reach the metadata service
+`169.254.169.254`. The app VM drops every connection the runner opens (`INPUT` and `DOCKER-USER`,
+`prreview-app-firewall.service`), because the runner executes untrusted code and its
+`sandbox-runner` container holds `docker.sock`; connections the app VM opens to the runner still
+get their replies. `user_data` is stored in the Terraform state and readable via the metadata
+service, so it never contains secrets.
 
 ## Usage
 
@@ -87,7 +91,7 @@ terraform {
   bucket has `prevent_destroy`; run `terraform state rm 'aws_s3_bucket.backups[0]'
   'aws_s3_bucket_lifecycle_configuration.backups[0]'` first to keep it.
 - The rendered `user_data` must stay below Hetzner's 32 KiB limit (enforced by a precondition;
-  currently about 17 KiB for the app VM and 28 KiB for the runner).
+  currently about 19 KiB for the app VM and 28 KiB for the runner).
 - Cost-optimized `cx` types are sometimes out of stock in a location. Try another EU location
   (`fsn1`, `hel1`) or a larger type; Arm (`cax`) types need multi-arch images.
 

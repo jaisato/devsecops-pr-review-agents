@@ -1,6 +1,6 @@
 {
   "name": "DevSecOps PR Review Agents",
-  "url": "https://github.com/jaisato/devsecops-pr-review-agents",
+  "url": "https://REPLACE_WITH_PUBLIC_BASE_URL/",
   "description": "Multi-agent pull request reviewer: OWASP Top 10 / CRA-oriented security review, sandboxed test generation and evidence-gated findings with public agent traces. AI-generated reviews; critical findings require maintainer approval.",
   "public": true,
   "hook_attributes": {"url": "https://REPLACE_WITH_PUBLIC_BASE_URL/webhooks/github", "active": true},

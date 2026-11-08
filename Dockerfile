@@ -28,6 +28,7 @@ ENV PATH=/app/.venv/bin:$PATH LANGGRAPH_STRICT_MSGPACK=true
 WORKDIR /app
 USER 10001
 EXPOSE 8000
+# Probes the api only: run `worker` and `migrate` (no HTTP) with the healthcheck disabled.
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)" || exit 1
 ENTRYPOINT ["prreview"]

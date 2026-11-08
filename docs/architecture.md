@@ -28,6 +28,12 @@ flowchart LR
   W -- "dependency advisories" --> OSV["OSV.dev"]
 ```
 
+Network boundaries: the Hetzner firewalls admit only 80/443 to the app VM and SSH from the administrator networks.
+They do not filter the private network, so both VMs filter it on the host: the runner accepts the sandbox API (8081)
+and its Beszel agent from the app VM only and blocks the cloud metadata service for containers; the app VM drops every
+connection the runner opens, because the runner executes untrusted code and its `sandbox-runner` container holds
+`docker.sock` (root on that VM). Connections opened by the app VM (worker -> runner, Beszel hub -> agents) still work.
+
 ## Review graph (cyclic state machine)
 
 ```mermaid

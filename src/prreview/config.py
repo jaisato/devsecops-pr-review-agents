@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     github_webhook_secret: SecretStr = SecretStr("dev-webhook-secret")
     github_api_url: str = "https://api.github.com"
     check_run_name: str = "DevSecOps AI Review"
+    # Public links on the dashboard: they must open for people without access to the repository.
+    allowlist_request_url: str = Field(
+        default="https://github.com/jaisato/devsecops-pr-review-agents/issues/new?template=allowlist-request.yml",
+        pattern=r"^(https://|mailto:)\S+$",
+    )
+    security_contact: str = Field(default="https://github.com/jaisato", pattern=r"^(https://|mailto:)\S+$")
 
     # Access control, quotas and kill switches (EU AI Act Art. 14)
     bootstrap_allowlist: Annotated[list[str], NoDecode] = Field(default_factory=list)

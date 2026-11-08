@@ -7,44 +7,34 @@
 #     is published on host ports; Traefik (Coolify proxy) terminates TLS.
 #   - Values come from Coolify's environment variables (template: app.env.example). ${VAR:?}
 #     marks values Coolify requires before it deploys.
+#   - Least privilege: each process receives only the variables it reads. The internet-facing api
+#     never gets the GitHub App private key or the LLM, Langfuse and sandbox credentials (worker
+#     only); migrate gets the runtime settings and the database URL.
 #   - Coolify only: add `exclude_from_hc: true` to the migrate service in Coolify's editor so the
 #     exited one-shot container does not mark the stack as degraded. Plain `docker compose`
 #     rejects that key, so it is not part of this file.
 
-x-prreview-env: &prreview-env
+# Every process (migrate gets nothing else).
+x-env-common: &env-common
   PRREVIEW_ENVIRONMENT: ${PRREVIEW_ENVIRONMENT:-prod}
   PRREVIEW_LOG_LEVEL: ${PRREVIEW_LOG_LEVEL:-INFO}
-  PRREVIEW_PUBLIC_BASE_URL: ${PRREVIEW_PUBLIC_BASE_URL:?}
   PRREVIEW_DATABASE_URL: ${PRREVIEW_DATABASE_URL:?}
-  # GitHub App
-  PRREVIEW_GITHUB_APP_ID: ${PRREVIEW_GITHUB_APP_ID:?}
-  PRREVIEW_GITHUB_APP_SLUG: ${PRREVIEW_GITHUB_APP_SLUG:-devsecops-pr-review}
-  PRREVIEW_GITHUB_PRIVATE_KEY: ${PRREVIEW_GITHUB_PRIVATE_KEY:?}
-  PRREVIEW_GITHUB_WEBHOOK_SECRET: ${PRREVIEW_GITHUB_WEBHOOK_SECRET:?}
-  # LLM (Gemini via Google AI Studio by default; google_vertexai keeps processing in the EU region)
-  PRREVIEW_LLM_PROVIDER: ${PRREVIEW_LLM_PROVIDER:-google_genai}
-  PRREVIEW_GOOGLE_API_KEY: ${PRREVIEW_GOOGLE_API_KEY:-}
-  PRREVIEW_VERTEX_PROJECT: ${PRREVIEW_VERTEX_PROJECT:-}
-  PRREVIEW_VERTEX_LOCATION: ${PRREVIEW_VERTEX_LOCATION:-europe-west4}
-  GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
-  PRREVIEW_LLM_FAST_MODEL: ${PRREVIEW_LLM_FAST_MODEL:-gemini-3.8-flash}
-  PRREVIEW_LLM_STRONG_MODEL: ${PRREVIEW_LLM_STRONG_MODEL:-gemini-4-argon}
-  # Sandbox runner VM (private network, HMAC-authenticated)
-  PRREVIEW_SANDBOX_URL: ${PRREVIEW_SANDBOX_URL:-http://10.0.1.3:8081}
-  PRREVIEW_SANDBOX_SHARED_SECRET: ${PRREVIEW_SANDBOX_SHARED_SECRET:?}
-  # Observability
-  PRREVIEW_LANGFUSE_PUBLIC_KEY: ${PRREVIEW_LANGFUSE_PUBLIC_KEY:-}
-  PRREVIEW_LANGFUSE_SECRET_KEY: ${PRREVIEW_LANGFUSE_SECRET_KEY:-}
-  PRREVIEW_LANGFUSE_BASE_URL: ${PRREVIEW_LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
-  PRREVIEW_SENTRY_DSN: ${PRREVIEW_SENTRY_DSN:-}
-  PRREVIEW_RELEASE: ${PRREVIEW_RELEASE:-${PRREVIEW_IMAGE_TAG:-latest}}
-  # Access control, quotas and kill switch
-  PRREVIEW_BOOTSTRAP_ALLOWLIST: ${PRREVIEW_BOOTSTRAP_ALLOWLIST:-}
-  PRREVIEW_DEFAULT_DAILY_QUOTA: ${PRREVIEW_DEFAULT_DAILY_QUOTA:-20}
-  PRREVIEW_MONTHLY_LLM_BUDGET_USD: ${PRREVIEW_MONTHLY_LLM_BUDGET_USD:-50}
-  PRREVIEW_KILL_SWITCH: ${PRREVIEW_KILL_SWITCH:-false}
   # LangGraph checkpoints: only deserialize allow-listed msgpack types
   LANGGRAPH_STRICT_MSGPACK: ${LANGGRAPH_STRICT_MSGPACK:-true}
+
+# api and worker: public URL, GitHub App identity (not its key), admission and error tracking.
+x-env-app: &env-app
+  <<: *env-common
+  PRREVIEW_PUBLIC_BASE_URL: ${PRREVIEW_PUBLIC_BASE_URL:?}
+  PRREVIEW_GITHUB_APP_ID: ${PRREVIEW_GITHUB_APP_ID:?}
+  PRREVIEW_GITHUB_APP_SLUG: ${PRREVIEW_GITHUB_APP_SLUG:-devsecops-pr-review}
+  # Access control, quotas and kill switch (admission: api, and the worker for /ai-review rerun)
+  PRREVIEW_BOOTSTRAP_ALLOWLIST: ${PRREVIEW_BOOTSTRAP_ALLOWLIST:-}
+  PRREVIEW_DEFAULT_DAILY_QUOTA: ${PRREVIEW_DEFAULT_DAILY_QUOTA:-20}
+  PRREVIEW_KILL_SWITCH: ${PRREVIEW_KILL_SWITCH:-false}
+  # Error tracking (GlitchTip)
+  PRREVIEW_SENTRY_DSN: ${PRREVIEW_SENTRY_DSN:-}
+  PRREVIEW_RELEASE: ${PRREVIEW_RELEASE:-${PRREVIEW_IMAGE_TAG:-latest}}
 
 x-logging: &logging
   driver: json-file
@@ -57,7 +47,10 @@ services:
     image: ghcr.io/jaisato/devsecops-pr-review-agents/app:${PRREVIEW_IMAGE_TAG:-latest}
     command: ["migrate"]  # image ENTRYPOINT is `prreview`
     restart: "no"
-    environment: *prreview-env
+    environment: *env-common
+    # The image HEALTHCHECK probes the api on :8000, which this one-shot container never serves.
+    healthcheck:
+      disable: true
     depends_on:
       postgres:
         condition: service_healthy
@@ -74,7 +67,12 @@ services:
     image: ghcr.io/jaisato/devsecops-pr-review-agents/app:${PRREVIEW_IMAGE_TAG:-latest}
     command: ["api"]
     restart: unless-stopped
-    environment: *prreview-env
+    environment:
+      <<: *env-app
+      PRREVIEW_GITHUB_WEBHOOK_SECRET: ${PRREVIEW_GITHUB_WEBHOOK_SECRET:?}
+      # Dashboard links; they must open for people without access to the repository (SECURITY.md).
+      PRREVIEW_ALLOWLIST_REQUEST_URL: ${PRREVIEW_ALLOWLIST_REQUEST_URL:-https://github.com/jaisato/devsecops-pr-review-agents/issues/new?template=allowlist-request.yml}
+      PRREVIEW_SECURITY_CONTACT: ${PRREVIEW_SECURITY_CONTACT:-https://github.com/jaisato}
     expose:
       - "8000"
     depends_on:
@@ -109,7 +107,29 @@ services:
     image: ghcr.io/jaisato/devsecops-pr-review-agents/app:${PRREVIEW_IMAGE_TAG:-latest}
     command: ["worker", "--concurrency", "2"]
     restart: unless-stopped
-    environment: *prreview-env
+    environment:
+      <<: *env-app
+      PRREVIEW_GITHUB_PRIVATE_KEY: ${PRREVIEW_GITHUB_PRIVATE_KEY:?}
+      PRREVIEW_MONTHLY_LLM_BUDGET_USD: ${PRREVIEW_MONTHLY_LLM_BUDGET_USD:-50}
+      # LLM (Gemini via Google AI Studio by default; google_vertexai keeps processing in the EU region)
+      PRREVIEW_LLM_PROVIDER: ${PRREVIEW_LLM_PROVIDER:-google_genai}
+      PRREVIEW_GOOGLE_API_KEY: ${PRREVIEW_GOOGLE_API_KEY:-}
+      PRREVIEW_VERTEX_PROJECT: ${PRREVIEW_VERTEX_PROJECT:-}
+      PRREVIEW_VERTEX_LOCATION: ${PRREVIEW_VERTEX_LOCATION:-europe-west4}
+      GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
+      PRREVIEW_LLM_FAST_MODEL: ${PRREVIEW_LLM_FAST_MODEL:-gemini-3.8-flash}
+      PRREVIEW_LLM_STRONG_MODEL: ${PRREVIEW_LLM_STRONG_MODEL:-gemini-4-argon}
+      # Sandbox runner VM (private network, HMAC-authenticated)
+      PRREVIEW_SANDBOX_URL: ${PRREVIEW_SANDBOX_URL:-http://10.0.1.3:8081}
+      PRREVIEW_SANDBOX_SHARED_SECRET: ${PRREVIEW_SANDBOX_SHARED_SECRET:?}
+      # LLM tracing (Langfuse Cloud EU)
+      PRREVIEW_LANGFUSE_PUBLIC_KEY: ${PRREVIEW_LANGFUSE_PUBLIC_KEY:-}
+      PRREVIEW_LANGFUSE_SECRET_KEY: ${PRREVIEW_LANGFUSE_SECRET_KEY:-}
+      PRREVIEW_LANGFUSE_BASE_URL: ${PRREVIEW_LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+    # The image HEALTHCHECK probes the api on :8000; the worker has no HTTP listener and Docker
+    # restarts it when the process exits.
+    healthcheck:
+      disable: true
     depends_on:
       migrate:
         condition: service_completed_successfully

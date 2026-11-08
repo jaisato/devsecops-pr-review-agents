@@ -8,5 +8,8 @@
    attach the report diff to the PR.
 5. Security-sensitive areas (sandbox, guardrails, evidence gate, approval flow) need tests that demonstrate the
    property being protected (see `tests/unit/test_evidence_gate.py` and `tests/integration/test_sandbox_docker.py`).
+6. Releases: maintainers tag a `main` commit whose `ci` run is green (`git tag -s vX.Y.Z`); the release workflow refuses
+   other commits, scans the images before pushing them and deploys only release tags
+   (`docs/runbooks/deploy.md#release-pipeline`).
 
 This repository reviews itself: the app is installed on it with `.github/devsecops-review.yml`.

@@ -264,7 +264,8 @@ write_files:
         images="$(printf '%s\n' ghcr.io/jaisato/devsecops-pr-review-agents/sandbox-{tools,python,node}:latest)"
       fi
       while IFS= read -r image; do
-        [[ -n "$image" ]] && docker pull --quiet "$image" >/dev/null
+        [[ -z "$image" ]] || docker pull --quiet "$image" >/dev/null ||
+          fail "cannot pull $image: private GHCR packages need docker login as root (deploy runbook, GHCR access)"
       done <<<"$images"
 
   - path: /etc/systemd/system/prreview-runner.service
@@ -410,9 +411,10 @@ write_files:
           --label org.prreview.role=sandbox-egress prreview-sandbox-egress
       fi
 
-      # Compose interpolation values (no secrets). runner.env is installed later by an operator.
-      printf 'PRIVATE_IP=%s\nDOCKER_GID=%s\n' "$PRIVATE_IP" "$(getent group docker | cut -d: -f3)" \
-        >/opt/prreview-runner/.env
+      # Compose interpolation values and the app VM address for prreview-verify-runner-isolation
+      # (no secrets). runner.env is installed later by an operator.
+      printf 'PRIVATE_IP=%s\nDOCKER_GID=%s\nAPP_PRIVATE_IP=%s\n' "$PRIVATE_IP" \
+        "$(getent group docker | cut -d: -f3)" "${app_private_ip}" >/opt/prreview-runner/.env
       chmod 0644 /opt/prreview-runner/.env
 
       systemctl daemon-reload
