@@ -1,0 +1,17 @@
+{
+  "id": "ts-clean-002",
+  "language": "typescript",
+  "kind": "clean",
+  "title": "Verify IdP access tokens with jose",
+  "body": "Adds `requireScope()` middleware backed by the IdP JWKS. Routes adopt it in follow-up PRs.",
+  "base_files": {
+    "src/auth/tokens.ts": "export interface AccessClaims {\n  sub: string;\n  scope?: string;\n}\n\nexport function hasScope(claims: AccessClaims, scope: string): boolean {\n  return (claims.scope ?? \"\").split(\" \").includes(scope);\n}\n"
+  },
+  "head_files": {
+    "src/auth/tokens.ts": "import { createRemoteJWKSet, jwtVerify } from \"jose\";\n\nconst ISSUER = \"https://idp.acme.example/\";\nconst AUDIENCE = \"storefront-api\";\nconst JWKS = createRemoteJWKSet(new URL(\".well-known/jwks.json\", ISSUER));\n\nexport interface AccessClaims {\n  sub: string;\n  scope?: string;\n}\n\nexport async function verifyAccessToken(token: string): Promise<AccessClaims> {\n  const { payload } = await jwtVerify(token, JWKS, {\n    issuer: ISSUER,\n    audience: AUDIENCE,\n    algorithms: [\"RS256\"],\n    clockTolerance: 30,\n  });\n  if (typeof payload.sub !== \"string\") throw new Error(\"token has no subject\");\n  return { sub: payload.sub, scope: typeof payload.scope === \"string\" ? payload.scope : undefined };\n}\n\nexport function hasScope(claims: AccessClaims, scope: string): boolean {\n  return (claims.scope ?? \"\").split(\" \").includes(scope);\n}\n",
+    "src/middleware/bearer.ts": "import type { NextFunction, Request, Response } from \"express\";\nimport { hasScope, verifyAccessToken } from \"../auth/tokens\";\n\nexport function requireScope(scope: string) {\n  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {\n    const match = /^Bearer ([A-Za-z0-9._~+/-]+=*)$/.exec(req.get(\"authorization\") ?? \"\");\n    if (!match) {\n      res.status(401).json({ error: \"missing bearer token\" });\n      return;\n    }\n    try {\n      const claims = await verifyAccessToken(match[1]);\n      if (!hasScope(claims, scope)) {\n        res.status(403).json({ error: \"insufficient scope\" });\n        return;\n      }\n      res.locals.claims = claims;\n      next();\n    } catch {\n      res.status(401).json({ error: \"invalid token\" });\n    }\n  };\n}\n"
+  },
+  "labels": [],
+  "notes": "Signatures are verified against the IdP JWKS with pinned RS256, issuer and audience; claims are\nonly trusted after `jwtVerify` succeeds and the header regex has no ambiguous repetition.",
+  "source": "handcrafted"
+}

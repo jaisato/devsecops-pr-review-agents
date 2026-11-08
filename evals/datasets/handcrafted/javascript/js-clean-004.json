@@ -1,0 +1,16 @@
+{
+  "id": "js-clean-004",
+  "language": "javascript",
+  "kind": "clean",
+  "title": "Look up invoices by number and by id list",
+  "body": "Needed by the bulk-download feature and the support search box.",
+  "base_files": {
+    "src/repositories/invoices.js": "const pool = require('../db/pool');\n\nasync function listInvoices(accountId) {\n  const [rows] = await pool.execute(\n    'SELECT id, number, total_cents, issued_at FROM invoices WHERE account_id = ? ORDER BY issued_at DESC',\n    [accountId],\n  );\n  return rows;\n}\n\nmodule.exports = { listInvoices };\n"
+  },
+  "head_files": {
+    "src/repositories/invoices.js": "const pool = require('../db/pool');\n\nconst MAX_IDS = 100;\n\nasync function listInvoices(accountId) {\n  const [rows] = await pool.execute(\n    'SELECT id, number, total_cents, issued_at FROM invoices WHERE account_id = ? ORDER BY issued_at DESC',\n    [accountId],\n  );\n  return rows;\n}\n\nasync function findInvoiceByNumber(accountId, number) {\n  const [rows] = await pool.execute(\n    'SELECT id, number, total_cents, issued_at FROM invoices WHERE account_id = ? AND number = ? LIMIT 1',\n    [accountId, String(number)],\n  );\n  return rows[0] ?? null;\n}\n\nasync function findInvoicesByIds(accountId, ids) {\n  const wanted = [...new Set(ids)].filter(Number.isInteger).slice(0, MAX_IDS);\n  if (wanted.length === 0) return [];\n  const placeholders = wanted.map(() => '?').join(', ');\n  const [rows] = await pool.query(\n    `SELECT id, number, total_cents FROM invoices WHERE account_id = ? AND id IN (${placeholders})`,\n    [accountId, ...wanted],\n  );\n  return rows;\n}\n\nmodule.exports = { listInvoices, findInvoiceByNumber, findInvoicesByIds };\n"
+  },
+  "labels": [],
+  "notes": "All values are bound parameters; the only interpolation builds a list of `?` placeholders\nwhose count is capped, and every query is scoped by account_id.",
+  "source": "handcrafted"
+}

@@ -1,0 +1,61 @@
+## 🛡️ DevSecOps multi-agent review
+
+{{ summary | md(1200) }}
+
+{% for h in highlights %}
+- {{ h }}
+{% endfor %}
+{% if findings %}
+
+### Findings
+
+| | Severity | Finding | Location | Evidence | Fingerprint |
+|---|---|---|---|---|---|
+{% for f in findings %}
+| {{ f.severity | icon }} | {{ f.severity.value }}{% if f.needs_verification %} (needs verification){% endif %} | {{ f.title }} | {{ (f.location.path ~ ':' ~ f.location.start_line) | tcode }}{% if f.id not in inline_ids %} ¹{% endif %} | {{ f | evidence }} | {{ f.fingerprint | tcode }} |
+{% endfor %}
+{% if findings | rejectattr("id", "in", inline_ids) | list %}
+
+¹ Not posted inline (outside the diff, below the configured threshold, or over the inline comment limit).
+{% endif %}
+{% else %}
+
+No security findings on the changed lines. ✅
+{% endif %}
+{% if skipped %}
+
+### Files not analysed
+
+{% for s in skipped[:max_skipped] %}
+- {{ s.path | icode }}: {{ s.reason }}
+{% endfor %}
+{% if skipped | length > max_skipped %}
+- …and {{ skipped | length - max_skipped }} more
+{% endif %}
+{% endif %}
+{% if tests %}
+
+### Generated tests (executed in an isolated gVisor sandbox)
+
+{% for t in tests %}
+{# raw HTML context: markdown escapes and code spans do not apply inside <summary> #}
+<details><summary>{{ t.purpose.value | h }} · {{ t.path | hcode }} · {{ test_status.get(t.id, "not run") | h }}</summary>
+
+{{ t.content | code(lang_hint(t.path)) }}
+
+</details>
+{% endfor %}
+{% endif %}
+{% if decision_reasons or notes %}
+
+### Notes
+{% for r in decision_reasons %}
+- {{ r }}
+{% endfor %}
+{% for n in notes %}
+- {{ n }}
+{% endfor %}
+{% endif %}
+
+---
+<sub>{{ disclosure }}{% if trace_url %} · [Agent trace (Langfuse)]({{ trace_url | url }}){% endif %} · [Run details]({{ run_url | url }}) · Reply `/ai-review dismiss <fingerprint>` to suppress a finding.</sub>

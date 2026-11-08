@@ -1,0 +1,253 @@
+name: release
+
+# Releases are cut from version tags (v*) only, and only for commits whose `ci` workflow passed.
+# workflow_dispatch re-runs a release: pick the tag in "Use workflow from" (on a branch it only
+# pushes sha-<commit> images and never deploys). Off until the repository variables are set
+# (docs/runbooks/deploy.md#release-pipeline):
+#   RELEASE_ENABLED=true          build, scan, push (and, when public, sign and attest) the images
+#   COOLIFY_DEPLOY_ENABLED=true   also deploy release tags to Coolify (production environment)
+# Order per image: build -> Trivy on the local image -> push by commit -> sign + attest -> tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  ci-green:
+    name: require a successful ci run for this commit
+    if: vars.RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: wait for ci.yml on ${{ github.sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&per_page=50"
+          for _ in $(seq 1 60); do
+            # One word per run: its conclusion once completed, else its status (queued, in_progress, ...).
+            states=" $(gh api "$api" --jq '[.workflow_runs[] | .conclusion // .status] | join(" ")') "
+            if [[ "$states" == *" success "* ]]; then
+              echo "ci passed for ${GITHUB_SHA}"
+              exit 0
+            fi
+            if ! grep -Eq ' (queued|in_progress|requested|waiting|pending) ' <<<"$states"; then
+              break
+            fi
+            sleep 30
+          done
+          echo "::error::no successful ci run for ${GITHUB_SHA} (found: $(xargs <<<"$states")). Tag only commits whose CI is green, or re-run ci for this commit and then this workflow."
+          exit 1
+
+  images:
+    name: build, scan, push, sign and attest ${{ matrix.name }}
+    needs: ci-green
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      # Only used when the repository is public (keyless signature and provenance attestation).
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: app, context: ., target: app}
+          - {name: sandbox-runner, context: ., target: runner}
+          - {name: sandbox-tools, context: sandbox_images/tools, target: ""}
+          - {name: sandbox-python, context: sandbox_images/python, target: ""}
+          - {name: sandbox-node, context: sandbox_images/node, target: ""}
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+      SCAN_REF: prreview-release-scan/${{ matrix.name }}:${{ github.sha }}
+      # Keyless Sigstore signatures go to the public Rekor transparency log and GitHub provenance
+      # attestations need a public repository on personal plans: both only when the event payload
+      # says the repository is public (a missing value counts as private).
+      PUBLIC_REPOSITORY: ${{ toJSON(github.event.repository.private) == 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=sha,format=long
+            type=ref,event=tag
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
+      - name: build into the local image store (nothing is pushed yet)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
+          load: true
+          push: false
+          provenance: false
+          sbom: false
+          tags: ${{ env.SCAN_REF }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      - name: vulnerability scan of the local image (fail on critical)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.SCAN_REF }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: push by commit (same builder, so every layer comes from the scanned build)
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
+          push: true
+          tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=${{ matrix.name }}
+      - name: verify that the pushed image has the scanned layers
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          docker pull --quiet "${IMAGE}@${DIGEST}" >/dev/null
+          scanned="$(docker image inspect --format '{{json .RootFS.Layers}}' "$SCAN_REF")"
+          pushed="$(docker image inspect --format '{{json .RootFS.Layers}}' "${IMAGE}@${DIGEST}")"
+          if [[ "$scanned" != "$pushed" ]]; then
+            echo "::error::${IMAGE}@${DIGEST} does not contain the layers that Trivy scanned"
+            exit 1
+          fi
+      - name: CycloneDX SBOM
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          format: cyclonedx-json
+          output-file: sbom-${{ matrix.name }}.cdx.json
+      - name: signing and attestation policy
+        run: |
+          if [[ "$PUBLIC_REPOSITORY" == "true" ]]; then
+            echo "::notice::public repository: keyless signature and provenance attestation enabled"
+          else
+            echo "::notice::private repository: keyless signature and provenance attestation skipped"
+          fi
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        if: env.PUBLIC_REPOSITORY == 'true'
+      - name: keyless signature (Sigstore)
+        if: env.PUBLIC_REPOSITORY == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+      - name: build provenance attestation
+        if: env.PUBLIC_REPOSITORY == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: tag the scanned (and signed) digest
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          {
+            echo "### ${IMAGE}"
+            echo "Digest: \`${DIGEST}\` (deploy by digest: \`<tag>@${DIGEST}\`)"
+          } >>"$GITHUB_STEP_SUMMARY"
+          while IFS= read -r ref; do
+            [[ -n "$ref" ]] || continue
+            # --prefer-index=false copies the manifest as is, so every tag keeps the signed digest.
+            docker buildx imagetools create --prefer-index=false --tag "$ref" "${IMAGE}@${DIGEST}"
+            resolved="$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$ref" | jq -r .digest)"
+            if [[ "$resolved" != "$DIGEST" ]]; then
+              echo "::error::$ref resolves to $resolved instead of $DIGEST"
+              exit 1
+            fi
+            echo "- \`${ref}\`" >>"$GITHUB_STEP_SUMMARY"
+          done <<<"$TAGS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.name }}
+          path: sbom-${{ matrix.name }}.cdx.json
+
+  deploy:
+    name: deploy (Coolify)
+    needs: images
+    # Release tags only. GitHub Pro has no required reviewers for private repositories: restrict the
+    # production environment to v* tags (deployment branches and tags) instead.
+    if: vars.COOLIFY_DEPLOY_ENABLED == 'true' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    env:
+      APP_IMAGE: ghcr.io/${{ github.repository }}/app
+      # Optional: pin PRREVIEW_IMAGE_TAG=<tag>@<digest> in Coolify first (the token then needs "write").
+      COOLIFY_SERVICE_UUID: ${{ vars.COOLIFY_SERVICE_UUID }}
+    steps:
+      - name: check the deployment secrets
+        env:
+          COOLIFY_DEPLOY_WEBHOOK: ${{ secrets.COOLIFY_DEPLOY_WEBHOOK }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
+        run: |
+          missing=""
+          [[ -n "$COOLIFY_DEPLOY_WEBHOOK" ]] || missing+=" COOLIFY_DEPLOY_WEBHOOK"
+          [[ -n "$COOLIFY_API_TOKEN" ]] || missing+=" COOLIFY_API_TOKEN"
+          if [[ -n "$missing" ]]; then
+            echo "::error::set the production environment secret(s):${missing}"
+            exit 1
+          fi
+          if [[ "$COOLIFY_DEPLOY_WEBHOOK" != https://*/api/v1/deploy\?* ]]; then
+            echo "::error::COOLIFY_DEPLOY_WEBHOOK must be https://<coolify>/api/v1/deploy?uuid=<resource-uuid>&force=false"
+            exit 1
+          fi
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.COOLIFY_SERVICE_UUID != ''
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: pin the app image digest in Coolify
+        if: env.COOLIFY_SERVICE_UUID != ''
+        env:
+          COOLIFY_DEPLOY_WEBHOOK: ${{ secrets.COOLIFY_DEPLOY_WEBHOOK }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
+        run: |
+          digest="$(docker buildx imagetools inspect --format '{{json .Manifest}}' "${APP_IMAGE}:${GITHUB_REF_NAME}" | jq -r .digest)"
+          if [[ "$digest" != sha256:* ]]; then
+            echo "::error::cannot resolve ${APP_IMAGE}:${GITHUB_REF_NAME}"
+            exit 1
+          fi
+          api="${COOLIFY_DEPLOY_WEBHOOK%%/api/v1/*}/api/v1/services/${COOLIFY_SERVICE_UUID}/envs"
+          for pair in "PRREVIEW_IMAGE_TAG=${GITHUB_REF_NAME}@${digest}" "PRREVIEW_RELEASE=${GITHUB_REF_NAME}"; do
+            jq -n --arg key "${pair%%=*}" --arg value "${pair#*=}" '{key: $key, value: $value}' |
+              curl --fail-with-body -sS --proto '=https' -X PATCH -o /dev/null \
+                -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" -H "Content-Type: application/json" \
+                --data @- "$api"
+          done
+          echo "pinned ${APP_IMAGE}:${GITHUB_REF_NAME}@${digest}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: trigger the Coolify deployment
+        env:
+          COOLIFY_DEPLOY_WEBHOOK: ${{ secrets.COOLIFY_DEPLOY_WEBHOOK }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
+        run: |
+          curl --fail-with-body -sS --proto '=https' \
+            -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" "$COOLIFY_DEPLOY_WEBHOOK"

@@ -1,0 +1,43 @@
+rules:
+  - id: prreview.python.llm-prompt-concatenates-untrusted-input
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Untrusted request data is interpolated into an LLM system prompt. An attacker can override the
+      instructions (prompt injection). Keep instructions and untrusted data in separate messages and treat
+      model output as untrusted.
+    metadata:
+      category: security
+      cwe: ["CWE-1427: Improper Neutralization of Input Used for LLM Prompting"]
+      owasp: ["LLM01:2025 - Prompt Injection"]
+      confidence: MEDIUM
+      references: ["https://genai.owasp.org/llmrisk/llm01-prompt-injection/"]
+    patterns:
+      - pattern-either:
+          - pattern: |
+              {"role": "system", "content": f"..."}
+          - pattern: |
+              {"role": "system", "content": "..." + $X}
+          - pattern: |
+              {"role": "system", "content": "...".format(...)}
+          - pattern: SystemMessage(content=f"...")
+          - pattern: SystemMessage(f"...")
+  - id: prreview.js.llm-prompt-concatenates-untrusted-input
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Request data is interpolated into an LLM system prompt (prompt injection risk). Separate instructions
+      from untrusted content.
+    metadata:
+      category: security
+      cwe: ["CWE-1427: Improper Neutralization of Input Used for LLM Prompting"]
+      owasp: ["LLM01:2025 - Prompt Injection"]
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: |
+              {role: "system", content: `...${$X}...`}
+          - pattern: |
+              {role: "system", content: "..." + $X}
+      - pattern-inside: |
+          function $F(..., $REQ, ...) { ... }

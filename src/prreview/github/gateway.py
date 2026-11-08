@@ -1,0 +1,39 @@
+"""GitHub access contract used by the graph and the webhook handlers."""
+
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+WRITE_ROLES = frozenset({"admin", "maintain", "write"})
+
+
+class GitHubError(RuntimeError):
+    pass
+
+
+class GitHubGateway(Protocol):
+    async def get_pull_request(self, owner: str, repo: str, number: int) -> dict[str, Any]: ...
+
+    async def list_pull_request_files(self, owner: str, repo: str, number: int) -> list[dict[str, Any]]: ...
+
+    async def get_file_text(self, owner: str, repo: str, path: str, ref: str) -> str | None: ...
+
+    async def get_tree_paths(self, owner: str, repo: str, sha: str) -> list[str]: ...
+
+    async def download_tarball(self, owner: str, repo: str, ref: str) -> bytes: ...
+
+    async def create_check_run(self, owner: str, repo: str, payload: dict[str, Any]) -> int: ...
+
+    async def update_check_run(self, owner: str, repo: str, check_run_id: int, payload: dict[str, Any]) -> None: ...
+
+    async def create_review(self, owner: str, repo: str, number: int, payload: dict[str, Any]) -> int: ...
+
+    async def create_issue_comment(self, owner: str, repo: str, number: int, body: str) -> int: ...
+
+    async def dismiss_review(self, owner: str, repo: str, number: int, review_id: int, message: str) -> None: ...
+
+    async def get_permission(self, owner: str, repo: str, username: str) -> str: ...
+
+
+class GitHubGatewayFactory(Protocol):
+    def for_installation(self, installation_id: int) -> GitHubGateway: ...

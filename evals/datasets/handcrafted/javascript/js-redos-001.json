@@ -1,0 +1,27 @@
+{
+  "id": "js-redos-001",
+  "language": "javascript",
+  "kind": "vulnerable",
+  "title": "Validate email addresses on signup",
+  "body": "We got a lot of bounced welcome emails from malformed addresses; validate the format server-side.",
+  "base_files": {
+    "lib/validation.js": "const MAX_NAME = 80;\n\nfunction validateName(name) {\n  return typeof name === 'string' && name.trim().length > 0 && name.length <= MAX_NAME;\n}\n\nmodule.exports = { validateName, MAX_NAME };\n",
+    "routes/signup.js": "const express = require('express');\nconst { validateName } = require('../lib/validation');\nconst { createAccount } = require('../services/accounts');\n\nconst router = express.Router();\n\nrouter.post('/signup', async (req, res) => {\n  const { name, email, password } = req.body;\n  if (!validateName(name)) {\n    return res.status(400).json({ error: 'invalid name' });\n  }\n  const account = await createAccount({ name, email, password });\n  return res.status(201).json({ id: account.id });\n});\n\nmodule.exports = router;\n"
+  },
+  "head_files": {
+    "lib/validation.js": "const MAX_NAME = 80;\n\nfunction validateName(name) {\n  return typeof name === 'string' && name.trim().length > 0 && name.length <= MAX_NAME;\n}\n\nfunction validateEmail(email) {\n  if (typeof email !== 'string') return false;\n  return /^([a-zA-Z0-9_.+-]+)+@(([a-zA-Z0-9-])+\\.)+[a-zA-Z]{2,}$/.test(email);\n}\n\nmodule.exports = { validateName, validateEmail, MAX_NAME };\n",
+    "routes/signup.js": "const express = require('express');\nconst { validateEmail, validateName } = require('../lib/validation');\nconst { createAccount } = require('../services/accounts');\n\nconst router = express.Router();\n\nrouter.post('/signup', async (req, res) => {\n  const { name, email, password } = req.body;\n  if (!validateName(name)) {\n    return res.status(400).json({ error: 'invalid name' });\n  }\n  if (!validateEmail(email)) {\n    return res.status(400).json({ error: 'invalid email' });\n  }\n  const account = await createAccount({ name, email, password });\n  return res.status(201).json({ id: account.id });\n});\n\nmodule.exports = router;\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-1333",
+      "path": "lib/validation.js",
+      "line": 9,
+      "severity": "medium",
+      "category": "denial_of_service",
+      "tolerance": 3
+    }
+  ],
+  "notes": "The nested quantifier `([a-zA-Z0-9_.+-]+)+` backtracks exponentially on inputs like\n`\"a\".repeat(40) + \"!\"`; one unauthenticated signup request blocks the Node event loop.",
+  "source": "handcrafted"
+}

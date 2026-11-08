@@ -1,0 +1,16 @@
+{
+  "id": "py-clean-008",
+  "language": "python",
+  "kind": "clean",
+  "title": "Only owners and admins can delete a project",
+  "body": "Fixes #412: any logged-in user could delete any project. Non-owners now get a 404.",
+  "base_files": {
+    "app/projects/views.py": "from flask import Blueprint, abort\nfrom flask_login import current_user, login_required\n\nfrom app.extensions import db\nfrom app.projects.models import Project\n\nbp = Blueprint(\"projects\", __name__, url_prefix=\"/projects\")\n\n\n@bp.delete(\"/<int:project_id>\")\n@login_required\ndef delete_project(project_id: int):\n    project = db.session.get(Project, project_id)\n    if project is None:\n        abort(404)\n    db.session.delete(project)\n    db.session.commit()\n    return \"\", 204\n"
+  },
+  "head_files": {
+    "app/projects/views.py": "from flask import Blueprint, abort\nfrom flask_login import current_user, login_required\n\nfrom app.extensions import db\nfrom app.projects.models import Project\n\nbp = Blueprint(\"projects\", __name__, url_prefix=\"/projects\")\n\n\ndef owned_project_or_404(project_id: int) -> Project:\n    project = db.session.get(Project, project_id)\n    if project is None:\n        abort(404)\n    if project.owner_id != current_user.id and not current_user.is_admin:\n        abort(404)\n    return project\n\n\n@bp.delete(\"/<int:project_id>\")\n@login_required\ndef delete_project(project_id: int):\n    project = owned_project_or_404(project_id)\n    db.session.delete(project)\n    db.session.commit()\n    return \"\", 204\n"
+  },
+  "labels": [],
+  "notes": "The PR adds a missing ownership check (security fix); nothing vulnerable is introduced.",
+  "source": "handcrafted"
+}

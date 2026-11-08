@@ -1,0 +1,446 @@
+#cloud-config
+# Sandbox runner VM. Rendered by Terraform templatefile() - edit infra/cloud-init/runner.yaml.tftpl.
+#
+# This VM executes untrusted pull-request code inside gVisor (runsc) containers. It holds NO GitHub
+# App, LLM, Langfuse or database credentials: only the HMAC secret shared with the worker, which an
+# operator installs over SSH as /opt/prreview-runner/runner.env. Never put secrets in user_data: it
+# is stored in Terraform state and readable through the metadata service.
+#
+# Ingress: SSH from the admin CIDRs only (Hetzner firewall). Private network: TCP 8081
+# (sandbox-runner) and 45876 (Beszel agent), both limited to the app VM by host rules
+# (prreview-runner-firewall.service), because Hetzner firewalls do not filter private traffic.
+# Progress: `cloud-init status --long`; log: /var/log/prreview-bootstrap.log
+
+hostname: ${hostname}
+preserve_hostname: false
+timezone: Etc/UTC
+
+disable_root: true
+ssh_pwauth: false
+ssh_deletekeys: true
+ssh_genkeytypes: [ed25519]
+
+users:
+  - name: ${admin_username}
+    gecos: Platform administrator
+    groups: [sudo]
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - ${jsonencode(ssh_public_key)}
+
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - gnupg
+  - jq
+  - fail2ban
+  - python3-systemd
+  - unattended-upgrades
+
+ntp:
+  enabled: true
+  ntp_client: chrony
+  servers:
+    - ntp1.hetzner.de
+    - ntp2.hetzner.com
+    - ntp3.hetzner.net
+
+write_files:
+  # --- SSH: ed25519 keys only, no passwords, no root ---------------------------------------------
+  - path: /etc/ssh/sshd_config.d/10-hardening.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      # Managed by cloud-init (infra/cloud-init/runner.yaml.tftpl). sshd uses the first value it
+      # reads and this file is included before 50-cloud-init.conf and the main config.
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitEmptyPasswords no
+      PubkeyAuthentication yes
+      AuthenticationMethods publickey
+      PubkeyAcceptedAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com
+      HostKey /etc/ssh/ssh_host_ed25519_key
+      HostKeyAlgorithms ssh-ed25519
+      KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
+      Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
+      MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+      AllowUsers ${admin_username}
+      MaxAuthTries 3
+      LoginGraceTime 30
+      ClientAliveInterval 300
+      ClientAliveCountMax 2
+      X11Forwarding no
+      AllowAgentForwarding no
+      AllowTcpForwarding no
+      AllowStreamLocalForwarding no
+      GatewayPorts no
+      PermitTunnel no
+      PermitUserEnvironment no
+      LogLevel VERBOSE
+
+  # --- Kernel hardening ----------------------------------------------------------------------------
+  - path: /etc/sysctl.d/90-prreview-hardening.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      # Managed by cloud-init. Unprivileged BPF is a recurring container-escape primitive.
+      kernel.unprivileged_bpf_disabled = 1
+      net.core.bpf_jit_harden = 2
+      kernel.kptr_restrict = 2
+      kernel.dmesg_restrict = 1
+      kernel.kexec_load_disabled = 1
+      kernel.yama.ptrace_scope = 1
+      fs.protected_hardlinks = 1
+      fs.protected_symlinks = 1
+      fs.protected_fifos = 1
+      fs.protected_regular = 2
+      fs.suid_dumpable = 0
+      net.ipv4.conf.all.accept_redirects = 0
+      net.ipv4.conf.default.accept_redirects = 0
+      net.ipv6.conf.all.accept_redirects = 0
+      net.ipv6.conf.default.accept_redirects = 0
+      net.ipv4.conf.all.send_redirects = 0
+      net.ipv4.conf.default.send_redirects = 0
+      net.ipv4.conf.all.accept_source_route = 0
+      net.ipv6.conf.all.accept_source_route = 0
+      net.ipv4.tcp_syncookies = 1
+      net.ipv4.icmp_echo_ignore_broadcasts = 1
+      # Lets Docker publish ports on the private IP even if the private NIC comes up after dockerd.
+      net.ipv4.ip_nonlocal_bind = 1
+
+  # --- Fail2Ban (journal backend; Docker networks never reach sshd) --------------------------------
+  - path: /etc/fail2ban/jail.d/10-prreview.local
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [DEFAULT]
+      backend = systemd
+      bantime = 1h
+      bantime.increment = true
+      bantime.maxtime = 1w
+      findtime = 10m
+      maxretry = 5
+      ignoreip = 127.0.0.1/8 ::1 ${private_network_cidr}
+
+      [sshd]
+      enabled = true
+      mode = aggressive
+
+  # --- Unattended upgrades: security + Docker + gVisor, automatic reboot (stateless VM) -----------
+  - path: /etc/apt/apt.conf.d/52prreview-unattended-upgrades
+    owner: root:root
+    permissions: "0644"
+    content: |
+      // Managed by cloud-init. Ubuntu security updates come from 50unattended-upgrades.
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+      Unattended-Upgrade::Origins-Pattern {
+              "origin=Docker,archive=$${distro_codename},label=Docker CE";
+              "origin=Google,archive=release";
+      };
+      Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "03:30";
+
+  - path: /etc/systemd/journald.conf.d/90-prreview.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Journal]
+      SystemMaxUse=1G
+
+  # --- Docker daemon (runsc is added by `runsc install` during bootstrap) --------------------------
+  - path: /etc/docker/daemon.json
+    owner: root:root
+    permissions: "0644"
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": {"max-size": "10m", "max-file": "3"},
+        "no-new-privileges": true,
+        "live-restore": true,
+        "default-address-pools": [{"base": "${docker_address_pool}", "size": 24}]
+      }
+
+  # --- Runner stack (sources: infra/runner/*) -----------------------------------------------------
+  - path: /opt/prreview-runner/docker-compose.yml
+    owner: root:root
+    permissions: "0644"
+    encoding: gz+b64
+    content: ${runner_compose_gz_b64}
+  - path: /opt/prreview-runner/squid.conf
+    owner: root:root
+    permissions: "0644"
+    encoding: gz+b64
+    content: ${squid_conf_gz_b64}
+  - path: /opt/prreview-runner/runner.env.example
+    owner: root:root
+    permissions: "0644"
+    encoding: gz+b64
+    content: ${runner_env_example_gz_b64}
+  - path: /usr/local/sbin/prreview-verify-runner-isolation
+    owner: root:root
+    permissions: "0755"
+    encoding: gz+b64
+    content: ${verify_script_gz_b64}
+
+  # --- Host firewall for Docker-published ports (Docker bypasses ufw) ----------------------------
+  - path: /usr/local/sbin/prreview-runner-firewall
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      # Hetzner firewalls do not filter private-network traffic and Docker bypasses ufw, so the
+      # DOCKER-USER chain enforces: only the app VM may call the sandbox-runner (8081), and no
+      # container may reach the cloud metadata service. The Beszel agent uses host networking.
+      set -euo pipefail
+      APP_IP=${app_private_ip}
+      iptables -N PRREVIEW-RUNNER 2>/dev/null || iptables -F PRREVIEW-RUNNER
+      iptables -A PRREVIEW-RUNNER -p tcp -m conntrack --ctorigdstport 8081 --ctdir ORIGINAL ! -s "$APP_IP" -j DROP
+      iptables -A PRREVIEW-RUNNER -d 169.254.169.254/32 -j DROP
+      iptables -C DOCKER-USER -j PRREVIEW-RUNNER 2>/dev/null || iptables -I DOCKER-USER 1 -j PRREVIEW-RUNNER
+      iptables -C INPUT -p tcp --dport 45876 ! -s "$APP_IP" -j DROP 2>/dev/null ||
+        iptables -I INPUT 1 -p tcp --dport 45876 ! -s "$APP_IP" -j DROP
+
+  - path: /etc/systemd/system/prreview-runner-firewall.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=prreview: host firewall rules for Docker-published ports
+      Requires=docker.service
+      After=docker.service
+      PartOf=docker.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/prreview-runner-firewall
+
+      [Install]
+      WantedBy=multi-user.target
+
+  # --- Runner service: refuses unsafe configuration, then `docker compose up` ----------------------
+  - path: /usr/local/sbin/prreview-runner-preflight
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      # Refuses to start the runner with an unsafe configuration and pre-pulls the sandbox images
+      # (the runner creates helper containers without pulling). Never prints secret values.
+      set -euo pipefail
+      env_file=/opt/prreview-runner/runner.env
+      fail() {
+        echo "prreview-runner-preflight: $*" >&2
+        exit 1
+      }
+      [[ "$(stat -c '%a %U' "$env_file")" == "600 root" ]] || fail "$env_file must be owned by root with mode 600"
+      secret="$(sed -n 's/^PRREVIEW_SANDBOX_SHARED_SECRET=//p' "$env_file" | tail -n 1)"
+      if [[ $${#secret} -lt 32 || "$secret" == "dev-sandbox-secret" ]]; then
+        fail "PRREVIEW_SANDBOX_SHARED_SECRET must be set (>= 32 chars, e.g. openssl rand -hex 32)"
+      fi
+      unset secret
+      for var in PRREVIEW_GITHUB_PRIVATE_KEY PRREVIEW_GITHUB_PRIVATE_KEY_PATH PRREVIEW_GITHUB_WEBHOOK_SECRET \
+        PRREVIEW_GOOGLE_API_KEY PRREVIEW_OPENAI_API_KEY PRREVIEW_ANTHROPIC_API_KEY PRREVIEW_LANGFUSE_SECRET_KEY \
+        PRREVIEW_DATABASE_URL PRREVIEW_SENTRY_DSN GITHUB_TOKEN GH_TOKEN GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS; do
+        if grep -Eq "^[[:space:]]*(export[[:space:]]+)?$var=" "$env_file"; then
+          fail "forbidden credential $var in runner.env: the runner VM must not hold it"
+        fi
+      done
+      if grep -Eiq '^[[:space:]]*PRREVIEW_RUNNER_ALLOW_RUNC=(1|true|yes|on)' "$env_file"; then
+        fail "PRREVIEW_RUNNER_ALLOW_RUNC must stay false in production"
+      fi
+      runtimes="$(docker info --format '{{json .Runtimes}}')"
+      [[ "$runtimes" == *'"runsc"'* ]] || fail "the gVisor runtime runsc is not registered in Docker"
+      images="$(sed -n 's/^PRREVIEW_RUNNER_IMAGE_[A-Z]*=//p' "$env_file")"
+      if [[ -z "$images" ]]; then
+        images="$(printf '%s\n' ghcr.io/jaisato/devsecops-pr-review-agents/sandbox-{tools,python,node}:latest)"
+      fi
+      while IFS= read -r image; do
+        [[ -z "$image" ]] || docker pull --quiet "$image" >/dev/null ||
+          fail "cannot pull $image: private GHCR packages need docker login as root (deploy runbook, GHCR access)"
+      done <<<"$images"
+
+  - path: /etc/systemd/system/prreview-runner.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=prreview sandbox runner stack (docker compose in /opt/prreview-runner)
+      Documentation=https://github.com/jaisato/devsecops-pr-review-agents/blob/main/docs/runbooks/deploy.md
+      Requires=docker.service
+      Wants=network-online.target prreview-runner-firewall.service
+      After=docker.service network-online.target prreview-runner-firewall.service
+      ConditionPathExists=/opt/prreview-runner/runner.env
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      WorkingDirectory=/opt/prreview-runner
+      ExecStartPre=/usr/local/sbin/prreview-runner-preflight
+      ExecStart=/usr/bin/docker compose up -d --remove-orphans --wait --wait-timeout 300
+      ExecReload=/usr/local/sbin/prreview-runner-preflight
+      ExecReload=/usr/bin/docker compose up -d --remove-orphans --wait --wait-timeout 300
+      ExecStop=/usr/bin/docker compose down
+      TimeoutStartSec=900
+
+      [Install]
+      WantedBy=multi-user.target
+
+  # --- Beszel agent: host metrics only (no docker.sock on the sandbox VM) -------------------------
+  - path: /opt/beszel-agent/compose.yaml
+    owner: root:root
+    permissions: "0644"
+    content: |
+      # Beszel agent. Listens on the private IP only; the hub on the app VM connects to it (SSH
+      # protocol, authenticated with the hub key in .env). docker.sock is deliberately NOT mounted
+      # on the sandbox VM, so container metrics are not collected here.
+      services:
+        beszel-agent:
+          image: ${beszel_agent_image}
+          container_name: beszel-agent
+          restart: unless-stopped
+          network_mode: host
+          env_file: .env
+          volumes:
+            - ./data:/var/lib/beszel-agent
+          security_opt:
+            - no-new-privileges:true
+          cap_drop:
+            - ALL
+  - path: /opt/beszel-agent/.env
+    owner: root:root
+    permissions: "0600"
+    content: |
+      # Beszel hub public key ("Add system" dialog in the hub). Not a secret, but keep the file
+      # root-only. Apply with: sudo docker compose -f /opt/beszel-agent/compose.yaml up -d
+      LISTEN=${runner_private_ip}:45876
+      KEY="${beszel_agent_key}"
+
+  # --- First-boot provisioning (called once from runcmd) -----------------------------------------
+  - path: /usr/local/sbin/prreview-bootstrap
+    owner: root:root
+    permissions: "0700"
+    content: |
+      #!/usr/bin/env bash
+      # First-boot provisioning of the sandbox runner VM (run once by cloud-init runcmd).
+      set -euo pipefail
+      exec > >(tee -a /var/log/prreview-bootstrap.log) 2>&1
+      echo "== prreview runner bootstrap started $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      export DEBIAN_FRONTEND=noninteractive
+
+      DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+      GVISOR_KEY_FPR=6F1DF85E3A71C24918E727D56FC6D554E32BD943
+      PRIVATE_IP=${runner_private_ip}
+      EGRESS_SUBNET=${sandbox_egress_subnet}
+      EGRESS_IP_RANGE=${sandbox_egress_ip_range}
+
+      key_has_fingerprint() { # <key file> <expected primary key fingerprint>
+        local listing
+        listing="$(gpg --batch --show-keys --with-colons "$1" 2>/dev/null)"
+        grep -q "^fpr:::::::::$2:" <<<"$listing"
+      }
+
+      # Kernel hardening, SSH and Fail2Ban.
+      sysctl --system >/dev/null
+      install -d -m 0755 /run/sshd
+      sshd -t
+      systemctl restart ssh
+      systemctl enable fail2ban
+      systemctl restart fail2ban
+
+      # Docker Engine from Docker's apt repository (https://docs.docker.com/engine/install/ubuntu/).
+      # shellcheck source=/dev/null
+      . /etc/os-release
+      install -d -m 0755 /etc/apt/keyrings
+      curl -fsSL --retry 5 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+      key_has_fingerprint /etc/apt/keyrings/docker.asc "$DOCKER_KEY_FPR" || {
+        echo "Docker apt key fingerprint mismatch"
+        exit 1
+      }
+      chmod a+r /etc/apt/keyrings/docker.asc
+      cat >/etc/apt/sources.list.d/docker.sources <<EOF
+      Types: deb
+      URIs: https://download.docker.com/linux/ubuntu
+      Suites: $VERSION_CODENAME
+      Components: stable
+      Architectures: $(dpkg --print-architecture)
+      Signed-By: /etc/apt/keyrings/docker.asc
+      EOF
+
+      # gVisor from its apt repository (https://gvisor.dev/docs/user_guide/install/).
+      gvisor_key="$(mktemp)"
+      curl -fsSL --retry 5 https://gvisor.dev/archive.key -o "$gvisor_key"
+      key_has_fingerprint "$gvisor_key" "$GVISOR_KEY_FPR" || {
+        echo "gVisor apt key fingerprint mismatch"
+        exit 1
+      }
+      gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg "$gvisor_key"
+      rm -f "$gvisor_key"
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" \
+        >/etc/apt/sources.list.d/gvisor.list
+
+      # Wait for apt locks held by first-boot unattended-upgrades instead of failing.
+      APT=(apt-get -o DPkg::Lock::Timeout=600)
+      "$${APT[@]}" update
+      "$${APT[@]}" install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin runsc
+
+      # Register runsc as a Docker runtime (merged into daemon.json, other keys are kept).
+      runsc install
+      systemctl enable docker
+      systemctl restart docker
+      runtimes="$(docker info --format '{{json .Runtimes}}')"
+      [[ "$runtimes" == *'"runsc"'* ]] || {
+        echo "runsc is not registered as a Docker runtime"
+        exit 1
+      }
+
+      # Internal network for the dependency-install phase: no route to the internet; only the
+      # egress proxy is attached to it and to an outbound network. Sandboxes get addresses from
+      # the upper half only, so the proxy's static address (.2) is never taken.
+      if ! docker network inspect prreview-sandbox-egress >/dev/null 2>&1; then
+        docker network create --driver bridge --internal --subnet "$EGRESS_SUBNET" --ip-range "$EGRESS_IP_RANGE" \
+          --opt com.docker.network.bridge.name=br-prr-egress \
+          --label org.prreview.role=sandbox-egress prreview-sandbox-egress
+      fi
+
+      # Compose interpolation values and the app VM address for prreview-verify-runner-isolation
+      # (no secrets). runner.env is installed later by an operator.
+      printf 'PRIVATE_IP=%s\nDOCKER_GID=%s\nAPP_PRIVATE_IP=%s\n' "$PRIVATE_IP" \
+        "$(getent group docker | cut -d: -f3)" "${app_private_ip}" >/opt/prreview-runner/.env
+      chmod 0644 /opt/prreview-runner/.env
+
+      systemctl daemon-reload
+      systemctl enable --now prreview-runner-firewall.service
+      # Starts at boot once /opt/prreview-runner/runner.env exists (ConditionPathExists);
+      # the first start after installing runner.env is manual (deploy runbook).
+      systemctl enable prreview-runner.service
+
+      install -d -m 0700 /opt/beszel-agent/data
+      if grep -q '^KEY="ssh-' /opt/beszel-agent/.env; then
+        docker compose -f /opt/beszel-agent/compose.yaml up -d
+      else
+        echo "Beszel agent not started: set KEY in /opt/beszel-agent/.env (see infra/coolify/README.md)"
+      fi
+
+      echo "== prreview runner bootstrap finished $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      echo "Next: install /opt/prreview-runner/runner.env (mode 0600), then"
+      echo "      sudo systemctl start prreview-runner && sudo prreview-verify-runner-isolation"
+
+runcmd:
+  - [bash, /usr/local/sbin/prreview-bootstrap]
+
+# Reboot once at the end of provisioning if the upgrades installed a new kernel.
+power_state:
+  mode: reboot
+  delay: 1
+  message: prreview first-boot provisioning finished, rebooting to activate updates
+  timeout: 60
+  condition: test -f /var/run/reboot-required

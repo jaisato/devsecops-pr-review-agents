@@ -1,0 +1,35 @@
+{
+  "id": "ts-logging-001",
+  "language": "typescript",
+  "kind": "vulnerable",
+  "title": "Better diagnostics for failing signups",
+  "body": "The mobile team cannot tell why signups fail. Log incoming signup requests and return the real\nerror message and stack from the error handler.",
+  "base_files": {
+    "src/routes/signup.ts": "import { Router } from \"express\";\nimport { logger } from \"../logger\";\nimport { createUser } from \"../services/users\";\n\nexport const signupRouter = Router();\n\nsignupRouter.post(\"/signup\", async (req, res, next) => {\n  try {\n    const user = await createUser(req.body.email, req.body.password);\n    logger.info({ userId: user.id }, \"user signed up\");\n    res.status(201).json({ id: user.id });\n  } catch (err) {\n    next(err);\n  }\n});\n",
+    "src/middleware/errors.ts": "import type { NextFunction, Request, Response } from \"express\";\nimport { logger } from \"../logger\";\n\ntype HttpError = Error & { status?: number };\n\nexport function errorHandler(err: HttpError, req: Request, res: Response, _next: NextFunction): void {\n  logger.error({ err, path: req.path }, \"request failed\");\n  res.status(err.status ?? 500).json({ error: \"internal error\" });\n}\n"
+  },
+  "head_files": {
+    "src/routes/signup.ts": "import { Router } from \"express\";\nimport { logger } from \"../logger\";\nimport { createUser } from \"../services/users\";\n\nexport const signupRouter = Router();\n\nsignupRouter.post(\"/signup\", async (req, res, next) => {\n  logger.info({ body: req.body, headers: req.headers }, \"signup request received\");\n  try {\n    const user = await createUser(req.body.email, req.body.password);\n    logger.info({ userId: user.id }, \"user signed up\");\n    res.status(201).json({ id: user.id });\n  } catch (err) {\n    next(err);\n  }\n});\n",
+    "src/middleware/errors.ts": "import type { NextFunction, Request, Response } from \"express\";\nimport { logger } from \"../logger\";\n\ntype HttpError = Error & { status?: number };\n\nexport function errorHandler(err: HttpError, req: Request, res: Response, _next: NextFunction): void {\n  logger.error({ err, path: req.path }, \"request failed\");\n  res.status(err.status ?? 500).json({\n    error: err.message,\n    stack: err.stack,\n    path: req.path,\n  });\n}\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-532",
+      "path": "src/routes/signup.ts",
+      "line": 8,
+      "severity": "medium",
+      "category": "information_disclosure",
+      "tolerance": 3
+    },
+    {
+      "cwe": "CWE-209",
+      "path": "src/middleware/errors.ts",
+      "line": 10,
+      "severity": "medium",
+      "category": "information_disclosure",
+      "tolerance": 3
+    }
+  ],
+  "notes": "Two issues: the whole signup body (plaintext password) and all headers (cookies, Authorization)\nare written to logs; and the global error handler now returns internal error messages and stack\ntraces to any client.",
+  "source": "handcrafted"
+}

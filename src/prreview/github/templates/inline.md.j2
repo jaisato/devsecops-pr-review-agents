@@ -1,0 +1,15 @@
+{{ f.severity | icon }} **{{ f.severity.value | upper }}{% if f.needs_verification %} · needs verification{% endif %}** · {{ f.title }}
+
+{{ f.description | md(1500) }}
+
+{% if f.remediation %}
+**Remediation:**
+
+{{ f.remediation | md(800) }}
+
+{% endif %}
+{% if f.suggestion %}
+{{ f.suggestion | suggestion }}
+
+{% endif %}
+<sub>{{ f.cwe | join(", ") }}{% if f.owasp %} · {{ f.owasp | owasp }}{% endif %} · evidence: {{ f | evidence }} · source: {{ f.tool }} · confidence {{ "%.2f" | format(f.confidence) }}{% if f.fingerprint %} · fingerprint: {{ f.fingerprint | icode }}{% endif %}</sub>

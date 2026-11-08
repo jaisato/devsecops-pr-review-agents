@@ -1,0 +1,17 @@
+{
+  "id": "ts-clean-007",
+  "language": "typescript",
+  "kind": "clean",
+  "title": "Password login for partner portal accounts",
+  "body": "Partners without SSO get email + password accounts. Hashes use bcrypt with cost 12.",
+  "base_files": {
+    "src/services/partners.ts": "import { db } from \"../db\";\n\nexport interface Partner {\n  id: string;\n  email: string;\n  passwordHash: string | null;\n}\n\nexport async function findPartnerByEmail(email: string): Promise<Partner | null> {\n  return db.partners.findOne({ email: email.trim().toLowerCase() });\n}\n"
+  },
+  "head_files": {
+    "src/services/partners.ts": "import { db } from \"../db\";\nimport { verifyPartnerPassword } from \"./partnerPasswords\";\n\n// Compared against when the partner does not exist, so response time does not reveal valid emails.\nconst DUMMY_HASH = \"$2b$12$C6UzMDM.H6dfI/f/IKcEeO5c0jWzUe2yC0K9k1t3s9kP6oQe0Gm2e\";\n\nexport interface Partner {\n  id: string;\n  email: string;\n  passwordHash: string | null;\n}\n\nexport async function findPartnerByEmail(email: string): Promise<Partner | null> {\n  return db.partners.findOne({ email: email.trim().toLowerCase() });\n}\n\nexport async function authenticatePartner(email: string, password: string): Promise<Partner | null> {\n  const partner = await findPartnerByEmail(email);\n  const ok = await verifyPartnerPassword(password, partner?.passwordHash ?? DUMMY_HASH);\n  return partner && ok ? partner : null;\n}\n",
+    "src/services/partnerPasswords.ts": "import bcrypt from \"bcrypt\";\n\nconst COST = 12;\nconst MIN_LENGTH = 12;\nconst MAX_BYTES = 72;\n\nexport async function hashPartnerPassword(password: string): Promise<string> {\n  if (password.length < MIN_LENGTH) throw new Error(`password must have at least ${MIN_LENGTH} characters`);\n  if (Buffer.byteLength(password, \"utf8\") > MAX_BYTES) throw new Error(\"password is too long\");\n  return bcrypt.hash(password, COST);\n}\n\nexport async function verifyPartnerPassword(password: string, hash: string): Promise<boolean> {\n  return bcrypt.compare(password, hash);\n}\n"
+  },
+  "labels": [],
+  "notes": "bcrypt (cost 12, 72-byte limit enforced) with `bcrypt.compare`; the hardcoded string is a dummy\nhash used to equalise timing for unknown emails, not a credential.",
+  "source": "handcrafted"
+}

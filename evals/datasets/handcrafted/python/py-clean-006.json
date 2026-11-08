@@ -1,0 +1,16 @@
+{
+  "id": "py-clean-006",
+  "language": "python",
+  "kind": "clean",
+  "title": "Let users create personal API tokens",
+  "body": "Tokens are shown once; only a SHA-256 digest and the last 4 characters are stored.",
+  "base_files": {
+    "app/api_keys.py": "import hashlib\n\nfrom app.db import db\n\n\ndef _digest(token: str) -> str:\n    return hashlib.sha256(token.encode(\"utf-8\")).hexdigest()\n\n\ndef find_key(token: str) -> dict | None:\n    return db.api_keys.find_one({\"digest\": _digest(token), \"revoked\": False})\n\n\ndef revoke_key(key_id: str, user_id: str) -> bool:\n    result = db.api_keys.update_one({\"_id\": key_id, \"user_id\": user_id}, {\"$set\": {\"revoked\": True}})\n    return result.modified_count == 1\n"
+  },
+  "head_files": {
+    "app/api_keys.py": "import hashlib\nimport secrets\nfrom datetime import datetime, timezone\n\nfrom app.db import db\n\nTOKEN_PREFIX = \"acme_pat_\"\n\n\ndef _digest(token: str) -> str:\n    return hashlib.sha256(token.encode(\"utf-8\")).hexdigest()\n\n\ndef issue_key(user_id: str, label: str) -> str:\n    token = TOKEN_PREFIX + secrets.token_urlsafe(32)\n    db.api_keys.insert_one({\n        \"user_id\": user_id,\n        \"label\": label.strip()[:64],\n        \"digest\": _digest(token),\n        \"hint\": token[-4:],\n        \"created_at\": datetime.now(timezone.utc),\n        \"revoked\": False,\n    })\n    return token\n\n\ndef find_key(token: str) -> dict | None:\n    if not token.startswith(TOKEN_PREFIX):\n        return None\n    return db.api_keys.find_one({\"digest\": _digest(token), \"revoked\": False})\n\n\ndef revoke_key(key_id: str, user_id: str) -> bool:\n    result = db.api_keys.update_one({\"_id\": key_id, \"user_id\": user_id}, {\"$set\": {\"revoked\": True}})\n    return result.modified_count == 1\n"
+  },
+  "labels": [],
+  "notes": "Tokens come from `secrets.token_urlsafe(32)` (256 bits); a fast hash is appropriate for\nhigh-entropy tokens, lookups are by digest, and revocation is scoped to the owner.",
+  "source": "handcrafted"
+}

@@ -1,0 +1,17 @@
+{
+  "id": "js-clean-005",
+  "language": "javascript",
+  "kind": "clean",
+  "title": "Scan uploaded media with ClamAV",
+  "body": "Uploads are scanned by the clamd sidecar before they are stored; infected files are deleted.",
+  "base_files": {
+    "src/routes/media.js": "const express = require('express');\nconst multer = require('multer');\nconst { requireLogin } = require('../middleware/auth');\nconst { saveMedia } = require('../services/media');\n\nconst router = express.Router();\nconst upload = multer({ dest: '/var/app/uploads', limits: { fileSize: 200 * 1024 * 1024 } });\n\nrouter.post('/media', requireLogin, upload.single('media'), async (req, res) => {\n  const media = await saveMedia(req.user.id, req.file.path, req.file.originalname);\n  res.status(201).json({ id: media.id });\n});\n\nmodule.exports = router;\n"
+  },
+  "head_files": {
+    "src/routes/media.js": "const fs = require('node:fs/promises');\nconst express = require('express');\nconst multer = require('multer');\nconst { requireLogin } = require('../middleware/auth');\nconst { saveMedia } = require('../services/media');\nconst { scanFile } = require('../services/virusScan');\n\nconst router = express.Router();\nconst upload = multer({ dest: '/var/app/uploads', limits: { fileSize: 200 * 1024 * 1024 } });\n\nrouter.post('/media', requireLogin, upload.single('media'), async (req, res) => {\n  const verdict = await scanFile(req.file.path);\n  if (!verdict.clean) {\n    await fs.unlink(req.file.path);\n    return res.status(422).json({ error: 'file rejected by the virus scanner' });\n  }\n  const media = await saveMedia(req.user.id, req.file.path, req.file.originalname);\n  return res.status(201).json({ id: media.id });\n});\n\nmodule.exports = router;\n",
+    "src/services/virusScan.js": "const { execFile } = require('node:child_process');\n\n// clamdscan exit codes: 0 = clean, 1 = infected, 2 = scanner error.\nfunction scanFile(filePath) {\n  return new Promise((resolve, reject) => {\n    execFile('clamdscan', ['--no-summary', '--fdpass', filePath], { timeout: 30000 }, (err, stdout) => {\n      if (!err) return resolve({ clean: true });\n      if (err.code === 1) return resolve({ clean: false, signature: stdout.trim().split(': ').pop() });\n      return reject(new Error(`virus scan failed: ${err.message}`));\n    });\n  });\n}\n\nmodule.exports = { scanFile };\n"
+  },
+  "labels": [],
+  "notes": "`execFile` runs a fixed binary with an argument array (no shell); the only variable argument is\nmulter's server-generated absolute upload path, never the client-supplied filename.",
+  "source": "handcrafted"
+}

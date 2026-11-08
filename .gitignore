@@ -41,3 +41,6 @@ redteam/.cache/
 
 # Timestamped benchmark runs (latest-* reports are versioned)
 evals/reports/*-[0-9]*T*Z.json
+
+# Red-team runs without the Docker sandbox are smoke tests, never published results
+redteam/reports/latest-*-fake-sandbox.*

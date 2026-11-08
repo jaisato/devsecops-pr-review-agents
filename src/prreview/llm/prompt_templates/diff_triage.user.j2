@@ -1,0 +1,23 @@
+Repository: {{ repo }} - pull request #{{ number }}
+
+Pull request metadata (author-controlled):
+{{ pr_text }}
+
+Changed symbols (deterministic AST analysis; paths and names come from the pull request):
+{% filter untrusted("changed_symbols", nonce) -%}
+{% for s in symbols -%}
+- {{ s.path }}::{{ s.qualified_name }} [{{ s.kind }}, {{ s.change }}] changed lines {{ s.changed_lines | join(", ") }}
+{% endfor -%}
+{% endfilter %}
+Deterministic hotspot hints:
+{% if hotspots -%}
+{% filter untrusted("hotspots", nonce) -%}
+{% for h in hotspots -%}
+- {{ h.path }}:{{ h.line }} {{ h.category }}{% if h.symbol %} in {{ h.symbol }}{% endif %}
+{% endfor -%}
+{% endfilter %}
+{% else -%}
+- none
+{% endif -%}
+Unified diff (repository content):
+{{ diff }}

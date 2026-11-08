@@ -1,0 +1,100 @@
+# Sandbox runner stack for the dedicated runner VM (installed by cloud-init into /opt/prreview-runner
+# and started by prreview-runner.service once runner.env exists).
+#
+# sandbox-runner  HMAC-authenticated job API (`prreview runner`). Published ONLY on the VM's private
+#                 network IP; the host firewall (DOCKER-USER) additionally accepts the app VM only.
+#                 It drives the host Docker daemon to start one-shot gVisor (runsc) sandboxes.
+#                 Access to docker.sock is root-equivalent on this VM: that is why the VM is
+#                 dedicated, has no public ingress and holds no GitHub/LLM credentials.
+# egress-proxy    Squid allow-list proxy. The only container attached to both the internal network
+#                 prreview-sandbox-egress (created by cloud-init with --internal) and an outbound
+#                 bridge network.
+#
+# Files next to this compose file:
+#   .env          PRIVATE_IP, DOCKER_GID and APP_PRIVATE_IP, written by cloud-init (no secrets)
+#   runner.env    runtime settings incl. PRREVIEW_SANDBOX_SHARED_SECRET (mode 0600, operator-managed)
+#   squid.conf    egress allow-list
+name: prreview-runner
+
+services:
+  sandbox-runner:
+    image: ghcr.io/jaisato/devsecops-pr-review-agents/sandbox-runner:${RUNNER_IMAGE_TAG:-latest}
+    command: ["runner"]  # image ENTRYPOINT is `prreview`
+    restart: unless-stopped
+    env_file:
+      - runner.env
+    ports:
+      - "${PRIVATE_IP:?PRIVATE_IP must be the private network IP of this VM}:8081:8081"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add:
+      - "${DOCKER_GID:?DOCKER_GID must be the gid of the docker group}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - runner
+    depends_on:
+      - egress-proxy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  egress-proxy:
+    # Canonical's Squid rock (Ubuntu 26.04 LTS, Squid 7.2) runs as an unprivileged user, so all
+    # capabilities can be dropped. Pinned by digest; bump deliberately (e.g. via Renovate).
+    # The root filesystem stays writable because the rock's init (Pebble) keeps state on it.
+    image: ubuntu/squid:7.2-26.04_edge@sha256:041c64dd14c81548023c9532e4c2fac487e9a3f9f490913b50547d2974722025
+    restart: unless-stopped
+    volumes:
+      - ./squid.conf:/etc/squid/squid.conf:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      sandbox-egress:
+        ipv4_address: 172.30.0.2
+        aliases:
+          - egress-proxy
+      outbound: {}
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "5"
+
+networks:
+  runner:
+    name: prreview-runner
+    driver: bridge
+  outbound:
+    name: prreview-egress-outbound
+    driver: bridge
+  sandbox-egress:
+    name: prreview-sandbox-egress
+    external: true

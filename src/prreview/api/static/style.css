@@ -1,0 +1,19 @@
+:root { --bg: #0d1117; --panel: #161b22; --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --crit: #f85149; --high: #db6d28; --med: #d29922; --low: #3fb950; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+main { max-width: 1080px; margin: 0 auto; padding: 2rem 1rem 4rem; }
+a { color: var(--accent); }
+h1 { font-size: 1.7rem; margin: 0 0 .25rem; }
+.lead { color: var(--muted); margin: 0 0 1.5rem; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .75rem; margin: 1rem 0 2rem; }
+.card { background: var(--panel); border: 1px solid #30363d; border-radius: 8px; padding: .9rem 1rem; }
+.card .v { font-size: 1.5rem; font-weight: 600; }
+.card .k { color: var(--muted); font-size: .85rem; }
+table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 8px; overflow: hidden; }
+th, td { text-align: left; padding: .5rem .75rem; border-bottom: 1px solid #30363d; font-size: .9rem; }
+th { color: var(--muted); font-weight: 500; }
+.sev-critical { color: var(--crit); font-weight: 600; } .sev-high { color: var(--high); } .sev-medium { color: var(--med); } .sev-low, .sev-info { color: var(--low); }
+.btn { display: inline-block; background: #238636; color: #fff; padding: .55rem 1rem; border-radius: 6px; text-decoration: none; font-weight: 600; margin-right: .5rem; }
+.btn.secondary { background: #30363d; }
+footer { color: var(--muted); font-size: .8rem; margin-top: 3rem; }
+code { background: #30363d; padding: .1rem .3rem; border-radius: 4px; }

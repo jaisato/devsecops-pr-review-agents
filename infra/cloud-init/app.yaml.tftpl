@@ -1,0 +1,392 @@
+#cloud-config
+# App VM: Coolify (Traefik + Let's Encrypt), the PR reviewer (api, worker, migrate, PostgreSQL 16),
+# GlitchTip and the Beszel hub. Rendered by Terraform templatefile() - edit
+# infra/cloud-init/app.yaml.tftpl. Never put secrets in user_data: it is stored in Terraform state
+# and readable through the metadata service. Application secrets live in Coolify.
+#
+# Public ingress (Hetzner firewall): 80/443 from anywhere, 22 from the admin CIDRs. Docker bypasses
+# ufw, so the Hetzner firewall is the perimeter towards the internet (Coolify's 8000/6001/6002/8080
+# are not reachable from it; use an SSH tunnel until Coolify's own domain is configured). Hetzner
+# firewalls do not filter the private network: prreview-app-firewall.service drops every connection
+# the runner VM (untrusted code) opens to this VM.
+# Progress: `cloud-init status --long`; log: /var/log/prreview-bootstrap.log
+
+hostname: ${hostname}
+preserve_hostname: false
+timezone: Etc/UTC
+
+disable_root: true
+ssh_pwauth: false
+ssh_deletekeys: true
+ssh_genkeytypes: [ed25519]
+
+users:
+  - name: ${admin_username}
+    gecos: Platform administrator
+    groups: [sudo]
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - ${jsonencode(ssh_public_key)}
+
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - gnupg
+  - jq
+  - fail2ban
+  - python3-systemd
+  - unattended-upgrades
+  - rclone
+
+ntp:
+  enabled: true
+  ntp_client: chrony
+  servers:
+    - ntp1.hetzner.de
+    - ntp2.hetzner.com
+    - ntp3.hetzner.net
+
+swap:
+  filename: /swapfile
+  size: 2G
+  maxsize: 2G
+
+write_files:
+  # --- SSH: ed25519 keys only, no passwords, no root (one narrow exception for Coolify) -----------
+  - path: /etc/ssh/sshd_config.d/10-hardening.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      # Managed by cloud-init (infra/cloud-init/app.yaml.tftpl). sshd uses the first value it
+      # reads and this file is included before 50-cloud-init.conf and the main config.
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitEmptyPasswords no
+      PubkeyAuthentication yes
+      AuthenticationMethods publickey
+      PubkeyAcceptedAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com
+      HostKey /etc/ssh/ssh_host_ed25519_key
+      HostKeyAlgorithms ssh-ed25519
+      KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
+      Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
+      MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+      AllowUsers ${admin_username} root@127.0.0.1 root@::1 root@${docker_address_pool}
+      MaxAuthTries 3
+      LoginGraceTime 30
+      ClientAliveInterval 300
+      ClientAliveCountMax 2
+      X11Forwarding no
+      AllowAgentForwarding no
+      # "local" allows `ssh -L` tunnels (Coolify UI before its domain exists) and ProxyJump to the runner.
+      AllowTcpForwarding local
+      AllowStreamLocalForwarding no
+      GatewayPorts no
+      PermitTunnel no
+      PermitUserEnvironment no
+      LogLevel VERBOSE
+
+      # Coolify manages this host over SSH as root (key-only) from its own container via
+      # host.docker.internal. Root may log in only from loopback and the Docker address pool;
+      # the Hetzner firewall additionally limits port 22 to the admin CIDRs.
+      Match Address 127.0.0.1,::1,${docker_address_pool}
+          PermitRootLogin prohibit-password
+
+  # --- Kernel hardening ----------------------------------------------------------------------------
+  - path: /etc/sysctl.d/90-prreview-hardening.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      # Managed by cloud-init.
+      kernel.unprivileged_bpf_disabled = 1
+      net.core.bpf_jit_harden = 2
+      kernel.kptr_restrict = 2
+      kernel.dmesg_restrict = 1
+      kernel.kexec_load_disabled = 1
+      kernel.yama.ptrace_scope = 1
+      fs.protected_hardlinks = 1
+      fs.protected_symlinks = 1
+      fs.protected_fifos = 1
+      fs.protected_regular = 2
+      fs.suid_dumpable = 0
+      net.ipv4.conf.all.accept_redirects = 0
+      net.ipv4.conf.default.accept_redirects = 0
+      net.ipv6.conf.all.accept_redirects = 0
+      net.ipv6.conf.default.accept_redirects = 0
+      net.ipv4.conf.all.send_redirects = 0
+      net.ipv4.conf.default.send_redirects = 0
+      net.ipv4.conf.all.accept_source_route = 0
+      net.ipv6.conf.all.accept_source_route = 0
+      net.ipv4.tcp_syncookies = 1
+      net.ipv4.icmp_echo_ignore_broadcasts = 1
+      net.ipv4.ip_nonlocal_bind = 1
+      # Valkey/Redis (GlitchTip, Coolify) recommendation; swap is a safety net only.
+      vm.overcommit_memory = 1
+      vm.swappiness = 10
+
+  # --- Fail2Ban ------------------------------------------------------------------------------------
+  - path: /etc/fail2ban/jail.d/10-prreview.local
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [DEFAULT]
+      backend = systemd
+      bantime = 1h
+      bantime.increment = true
+      bantime.maxtime = 1w
+      findtime = 10m
+      maxretry = 5
+      # Private network and Docker networks (Coolify's own SSH sessions) are never banned.
+      ignoreip = 127.0.0.1/8 ::1 ${private_network_cidr} ${docker_address_pool}
+
+      [sshd]
+      enabled = true
+      mode = aggressive
+
+  # --- Unattended upgrades: Ubuntu security only, no automatic reboot (see deploy runbook) --------
+  - path: /etc/apt/apt.conf.d/52prreview-unattended-upgrades
+    owner: root:root
+    permissions: "0644"
+    content: |
+      // Managed by cloud-init. Ubuntu security updates come from 50unattended-upgrades.
+      // Docker Engine and Coolify are upgraded deliberately (docs/runbooks/deploy.md).
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+      Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+      Unattended-Upgrade::Automatic-Reboot "false";
+
+  - path: /etc/systemd/journald.conf.d/90-prreview.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Journal]
+      SystemMaxUse=1G
+
+  # --- Docker daemon. The address pool must not overlap the Hetzner network; Coolify's installer
+  # --- keeps an existing pool instead of its 10.0.0.0/8 default. -----------------------------------
+  - path: /etc/docker/daemon.json
+    owner: root:root
+    permissions: "0644"
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": {"max-size": "10m", "max-file": "3"},
+        "default-address-pools": [{"base": "${docker_address_pool}", "size": 24}]
+      }
+
+  # --- Host firewall: the runner VM may not open connections to this VM ---------------------------
+  - path: /usr/local/sbin/prreview-app-firewall
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      # Hetzner firewalls do not filter private-network traffic and Docker bypasses ufw. The runner
+      # VM executes untrusted code (its sandbox-runner container holds docker.sock, i.e. root there),
+      # so this VM drops every connection the runner opens: SSH, Coolify (8000/6001/6002), Traefik,
+      # the Beszel agent and any container port (INPUT for the host, DOCKER-USER for containers).
+      # Connections this VM opens to the runner (worker -> sandbox-runner 8081, Beszel hub -> agent)
+      # still get their replies, which are ESTABLISHED/RELATED rather than NEW.
+      set -euo pipefail
+      RUNNER_IP=${runner_private_ip}
+      iptables -N DOCKER-USER 2>/dev/null || true
+      for chain in INPUT DOCKER-USER; do
+        iptables -C "$chain" -s "$RUNNER_IP" -m conntrack --ctstate NEW -j DROP 2>/dev/null ||
+          iptables -I "$chain" 1 -s "$RUNNER_IP" -m conntrack --ctstate NEW -j DROP
+      done
+
+  - path: /etc/systemd/system/prreview-app-firewall.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=prreview: drop connections opened by the sandbox runner VM
+      Wants=docker.service
+      After=docker.service
+      PartOf=docker.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/prreview-app-firewall
+
+      [Install]
+      WantedBy=multi-user.target
+
+  # --- Beszel agent: host + container metrics, private IP only --------------------------------------
+  - path: /opt/beszel-agent/compose.yaml
+    owner: root:root
+    permissions: "0644"
+    content: |
+      # Beszel agent. Listens on the private IP only; the hub (Coolify service on this VM) connects
+      # to it (SSH protocol, authenticated with the hub key in .env).
+      services:
+        beszel-agent:
+          image: ${beszel_agent_image}
+          container_name: beszel-agent
+          restart: unless-stopped
+          network_mode: host
+          env_file: .env
+          volumes:
+            - ./data:/var/lib/beszel-agent
+            - /var/run/docker.sock:/var/run/docker.sock:ro
+          security_opt:
+            - no-new-privileges:true
+  - path: /opt/beszel-agent/.env
+    owner: root:root
+    permissions: "0600"
+    content: |
+      # Beszel hub public key ("Add system" dialog in the hub). Not a secret, but keep the file
+      # root-only. Apply with: sudo docker compose -f /opt/beszel-agent/compose.yaml up -d
+      LISTEN=${app_private_ip}:45876
+      KEY="${beszel_agent_key}"
+
+  # --- Fallback PostgreSQL backup (source: infra/scripts/backup-postgres.sh) ---------------------
+  - path: /usr/local/sbin/prreview-backup-postgres
+    owner: root:root
+    permissions: "0755"
+    encoding: gz+b64
+    content: ${backup_script_gz_b64}
+  - path: /etc/prreview/backup.env.example
+    owner: root:root
+    permissions: "0600"
+    content: |
+      # Copy to /etc/prreview/backup.env (root, mode 0600) to enable the daily fallback backup.
+      # Use dedicated Object Storage credentials; the bucket's lifecycle rule expires objects
+      # after 35 days (docs/runbooks/backup-restore.md).
+      S3_BUCKET=
+      S3_ENDPOINT=https://fsn1.your-objectstorage.com
+      S3_REGION=fsn1
+      S3_PREFIX=fallback/postgres/prreview
+      AWS_ACCESS_KEY_ID=
+      AWS_SECRET_ACCESS_KEY=
+      PGDATABASE=prreview
+      PGUSER=prreview
+      RETENTION_DAYS=35
+      # PG_CONTAINER=postgres-<coolify-resource-uuid>
+      # HEALTHCHECK_URL=
+  - path: /etc/cron.d/prreview-backup
+    owner: root:root
+    permissions: "0644"
+    content: |
+      # Fallback PostgreSQL backup (03:15 UTC). Inactive until /etc/prreview/backup.env exists.
+      SHELL=/bin/bash
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      15 3 * * * root test -r /etc/prreview/backup.env && /usr/local/sbin/prreview-backup-postgres >>/var/log/prreview-backup.log 2>&1
+  - path: /etc/logrotate.d/prreview
+    owner: root:root
+    permissions: "0644"
+    content: |
+      /var/log/prreview-backup.log /var/log/prreview-bootstrap.log {
+        monthly
+        rotate 12
+        compress
+        missingok
+        notifempty
+      }
+
+  # --- First-boot provisioning (called once from runcmd) -----------------------------------------
+  - path: /usr/local/sbin/prreview-bootstrap
+    owner: root:root
+    permissions: "0700"
+    content: |
+      #!/usr/bin/env bash
+      # First-boot provisioning of the app VM (run once by cloud-init runcmd).
+      set -euo pipefail
+      exec > >(tee -a /var/log/prreview-bootstrap.log) 2>&1
+      echo "== prreview app bootstrap started $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      export DEBIAN_FRONTEND=noninteractive
+
+      DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+      key_has_fingerprint() { # <key file> <expected primary key fingerprint>
+        local listing
+        listing="$(gpg --batch --show-keys --with-colons "$1" 2>/dev/null)"
+        grep -q "^fpr:::::::::$2:" <<<"$listing"
+      }
+
+      # Pause the periodic apt jobs during provisioning: the Coolify installer needs the dpkg lock.
+      systemctl stop apt-daily.timer apt-daily-upgrade.timer || true
+      while systemctl is-active --quiet apt-daily.service apt-daily-upgrade.service; do sleep 5; done
+
+      # Kernel hardening, SSH and Fail2Ban.
+      sysctl --system >/dev/null
+      install -d -m 0755 /run/sshd
+      sshd -t
+      systemctl restart ssh
+      systemctl enable fail2ban
+      systemctl restart fail2ban
+
+      # Docker Engine from Docker's apt repository (https://docs.docker.com/engine/install/ubuntu/).
+      # shellcheck source=/dev/null
+      . /etc/os-release
+      install -d -m 0755 /etc/apt/keyrings
+      curl -fsSL --retry 5 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+      key_has_fingerprint /etc/apt/keyrings/docker.asc "$DOCKER_KEY_FPR" || {
+        echo "Docker apt key fingerprint mismatch"
+        exit 1
+      }
+      chmod a+r /etc/apt/keyrings/docker.asc
+      cat >/etc/apt/sources.list.d/docker.sources <<EOF
+      Types: deb
+      URIs: https://download.docker.com/linux/ubuntu
+      Suites: $VERSION_CODENAME
+      Components: stable
+      Architectures: $(dpkg --print-architecture)
+      Signed-By: /etc/apt/keyrings/docker.asc
+      EOF
+      # Wait for apt locks held by first-boot unattended-upgrades instead of failing.
+      APT=(apt-get -o DPkg::Lock::Timeout=600)
+      "$${APT[@]}" update
+      "$${APT[@]}" install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+      systemctl enable --now docker
+
+      # Drop connections from the runner VM before Coolify and the Beszel agent listen. The unit
+      # re-applies the rules at every boot and whenever Docker restarts (PartOf=docker.service).
+      systemctl daemon-reload
+      systemctl enable --now prreview-app-firewall.service
+
+%{ if install_coolify ~}
+      # Coolify via its official installer (https://coolify.io/docs/get-started/installation),
+      # executed once at first boot. It detects the Docker Engine installed above (>= 24), keeps the
+      # address pool from daemon.json and creates the localhost SSH key Coolify uses to manage this
+      # host as root (allowed only from Docker networks, see 10-hardening.conf). AUTOUPDATE=false:
+      # Coolify upgrades are deliberate. The admin account is created on first login through an SSH
+      # tunnel (port 8000 is closed by the Hetzner firewall).
+      curl -fsSL --retry 5 https://cdn.coollabs.io/coolify/install.sh -o /root/coolify-install.sh
+      echo "coolify install.sh sha256: $(sha256sum /root/coolify-install.sh | cut -d' ' -f1)"
+      if ! env HOME=/root USER=root AUTOUPDATE=false bash /root/coolify-install.sh; then
+        echo "WARNING: Coolify installation failed. Re-run it manually:"
+        echo "  sudo env HOME=/root USER=root AUTOUPDATE=false bash /root/coolify-install.sh"
+      fi
+%{ else ~}
+      echo "install_coolify=false: install Coolify manually (infra/coolify/README.md)"
+%{ endif ~}
+
+      install -d -m 0700 /opt/beszel-agent/data
+      if grep -q '^KEY="ssh-' /opt/beszel-agent/.env; then
+        docker compose -f /opt/beszel-agent/compose.yaml up -d
+      else
+        echo "Beszel agent not started: set KEY in /opt/beszel-agent/.env (see infra/coolify/README.md)"
+      fi
+
+      install -d -m 0700 /etc/prreview /var/backups/prreview
+      systemctl start apt-daily.timer apt-daily-upgrade.timer
+      echo "== prreview app bootstrap finished $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      echo "Next: open the Coolify UI through an SSH tunnel and follow infra/coolify/README.md"
+
+runcmd:
+  - [bash, /usr/local/sbin/prreview-bootstrap]
+
+# Reboot once at the end of provisioning if the upgrades installed a new kernel.
+power_state:
+  mode: reboot
+  delay: 1
+  message: prreview first-boot provisioning finished, rebooting to activate updates
+  timeout: 60
+  condition: test -f /var/run/reboot-required

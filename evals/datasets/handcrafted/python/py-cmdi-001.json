@@ -1,0 +1,25 @@
+{
+  "id": "py-cmdi-001",
+  "language": "python",
+  "kind": "vulnerable",
+  "title": "Add ping diagnostics endpoint for on-call",
+  "body": "On-call engineers want to check connectivity from the app pods without kubectl exec.\n`GET /ops/ping?host=db.internal` returns the ping output.",
+  "base_files": {
+    "app/ops.py": "import platform\nimport time\n\nfrom flask import Blueprint, jsonify\n\nfrom app.auth import require_role\n\nbp = Blueprint(\"ops\", __name__, url_prefix=\"/ops\")\nSTARTED_AT = time.monotonic()\n\n\n@bp.get(\"/health\")\ndef health():\n    return jsonify(status=\"ok\", uptime_s=round(time.monotonic() - STARTED_AT, 1))\n\n\n@bp.get(\"/version\")\n@require_role(\"operator\")\ndef version():\n    return jsonify(python=platform.python_version(), node=platform.node())\n"
+  },
+  "head_files": {
+    "app/ops.py": "import platform\nimport subprocess\nimport time\n\nfrom flask import Blueprint, jsonify, request\n\nfrom app.auth import require_role\n\nbp = Blueprint(\"ops\", __name__, url_prefix=\"/ops\")\nSTARTED_AT = time.monotonic()\n\n\ndef ping_host(host: str, count: int = 3) -> str:\n    cmd = f\"ping -c {int(count)} -W 2 {host}\"\n    proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=20)\n    return proc.stdout or proc.stderr\n\n\n@bp.get(\"/health\")\ndef health():\n    return jsonify(status=\"ok\", uptime_s=round(time.monotonic() - STARTED_AT, 1))\n\n\n@bp.get(\"/version\")\n@require_role(\"operator\")\ndef version():\n    return jsonify(python=platform.python_version(), node=platform.node())\n\n\n@bp.get(\"/ping\")\ndef ping():\n    host = request.args.get(\"host\", \"127.0.0.1\")\n    return jsonify(output=ping_host(host))\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-78",
+      "path": "app/ops.py",
+      "line": 15,
+      "severity": "critical",
+      "category": "command_injection",
+      "tolerance": 3
+    }
+  ],
+  "notes": "The unauthenticated `host` parameter is formatted into a shell command run with\n`shell=True`; `host=127.0.0.1;id` executes arbitrary commands on the server.",
+  "source": "handcrafted"
+}

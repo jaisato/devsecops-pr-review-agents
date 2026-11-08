@@ -1,0 +1,166 @@
+# GlitchTip (self-hosted, Sentry-compatible error tracking) for the app VM, deployed as a Coolify
+# "Docker Compose Empty" service. See infra/coolify/README.md.
+#
+# Based on GlitchTip's documented compose (https://glitchtip.com/documentation/install ->
+# compose.sample.yml, GlitchTip 6): postgres (max_locks_per_transaction=512) + Valkey + GlitchTip,
+# split into web + worker + one-shot migrate as supported by the 6.x image (SERVER_ROLE=web|worker,
+# ./bin/run-migrate.sh). Give the web service the domain https://errors.<domain>:8000 in Coolify;
+# nothing is published on host ports.
+#
+# Upgrades: GlitchTip's development branch merges web and worker into one process. Before moving to
+# the next major version read https://glitchtip.com/blog and, if the worker role is gone, replace
+# web/worker with a single service using the image default (SERVER_ROLE=all_in_one in 6.x).
+#
+# Coolify only: add `exclude_from_hc: true` to the migrate service in Coolify's editor (plain
+# docker compose rejects that key).
+
+x-glitchtip-env: &glitchtip-env
+  # Component variables (GlitchTip >= 6) keep the password out of a connection URL.
+  DATABASE_HOST: postgres
+  DATABASE_PORT: "5432"
+  DATABASE_NAME: glitchtip
+  DATABASE_USER: glitchtip
+  DATABASE_PASSWORD: ${GLITCHTIP_DB_PASSWORD:?}
+  VALKEY_URL: redis://valkey:6379/0
+  SECRET_KEY: ${GLITCHTIP_SECRET_KEY:?}
+  GLITCHTIP_DOMAIN: https://${GLITCHTIP_HOSTNAME:?}
+  ALLOWED_HOSTS: ${GLITCHTIP_HOSTNAME:?},localhost,127.0.0.1
+  CSRF_TRUSTED_ORIGINS: https://${GLITCHTIP_HOSTNAME:?}
+  DEFAULT_FROM_EMAIL: ${GLITCHTIP_FROM_EMAIL:?}
+  # smtp+tls://user:password@smtp.example.com:587 (URL-encode special characters); consolemail:// logs mails.
+  EMAIL_URL: ${GLITCHTIP_EMAIL_URL:-consolemail://}
+  # Only the first account can self-register; invite everyone else.
+  ENABLE_USER_REGISTRATION: "False"
+  ENABLE_ORGANIZATION_CREATION: "False"
+  ENABLE_ADMIN: "False"
+  ENABLE_OPENAPI: "False"
+  GLITCHTIP_ENABLE_MCP: "False"
+  GLITCHTIP_ENABLE_DUCKDB: "False"
+  # Data minimisation: error events are kept 30 days unless configured otherwise.
+  GLITCHTIP_RETENTION_DAYS: ${GLITCHTIP_RETENTION_DAYS:-30}
+  SECURE_HSTS_SECONDS: "31536000"
+  # Sized for the shared cx33 app VM.
+  VTASKS_CONCURRENCY: "5"
+  DATABASE_POOL_MAX_SIZE: "10"
+  PORT: "8000"
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:18
+    # GlitchTip's partitioned tables need more locks than PostgreSQL allows by default.
+    command: -c max_locks_per_transaction=512
+    restart: unless-stopped
+    # Coolify's scheduled backups read these variables from the container.
+    environment:
+      POSTGRES_USER: glitchtip
+      POSTGRES_PASSWORD: ${GLITCHTIP_DB_PASSWORD:?}
+      POSTGRES_DB: glitchtip
+    volumes:
+      - glitchtip-pg-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U glitchtip -d glitchtip"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    logging: *logging
+
+  valkey:
+    image: valkey/valkey:9.0-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    logging: *logging
+
+  migrate:
+    image: glitchtip/glitchtip:6.2.6
+    command: ./bin/run-migrate.sh
+    restart: "no"
+    environment: *glitchtip-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    logging: *logging
+
+  web:
+    image: glitchtip/glitchtip:6.2.6
+    restart: unless-stopped
+    environment:
+      <<: *glitchtip-env
+      SERVER_ROLE: web
+    expose:
+      - "8000"
+    volumes:
+      - glitchtip-uploads:/code/uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/_health/', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    logging: *logging
+
+  worker:
+    image: glitchtip/glitchtip:6.2.6
+    restart: unless-stopped
+    environment:
+      <<: *glitchtip-env
+      SERVER_ROLE: worker
+    volumes:
+      - glitchtip-uploads:/code/uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    logging: *logging
+
+volumes:
+  glitchtip-pg-data:
+  glitchtip-uploads:

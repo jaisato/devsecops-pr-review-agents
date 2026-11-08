@@ -1,0 +1,19 @@
+{
+  "name": "DevSecOps PR Review Agents",
+  "url": "https://REPLACE_WITH_PUBLIC_BASE_URL/",
+  "description": "Multi-agent pull request reviewer: OWASP Top 10 / CRA-oriented security review, sandboxed test generation and evidence-gated findings with public agent traces. AI-generated reviews; critical findings require maintainer approval.",
+  "public": true,
+  "hook_attributes": {"url": "https://REPLACE_WITH_PUBLIC_BASE_URL/webhooks/github", "active": true},
+  "redirect_url": "https://REPLACE_WITH_PUBLIC_BASE_URL/",
+  "callback_urls": [],
+  "request_oauth_on_install": false,
+  "setup_on_update": false,
+  "default_permissions": {
+    "contents": "read",
+    "metadata": "read",
+    "pull_requests": "write",
+    "checks": "write",
+    "issues": "read"
+  },
+  "default_events": ["pull_request", "check_run", "issue_comment", "repository"]
+}

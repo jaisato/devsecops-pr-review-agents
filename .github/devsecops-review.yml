@@ -1,0 +1,10 @@
+# Dogfooding: configuration used when the app reviews its own pull requests.
+version: 1
+languages: [python, javascript, typescript]
+paths:
+  exclude: ["evals/datasets/**", "redteam/corpus/**", "tests/fixtures/**", "src/prreview/api/static/htmx.min.js"]
+review:
+  min_severity_to_comment: low
+  max_inline_comments: 20
+  request_changes_on: critical
+# Critical findings and "request changes" reviews always wait for maintainer approval (not configurable).

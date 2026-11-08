@@ -1,0 +1,8 @@
+<div class="cards" id="stats" hx-get="/partials/stats" hx-trigger="every 30s" hx-swap="outerHTML">
+  <div class="card"><div class="v">{{ stats.runs }}</div><div class="k">Reviews (last {{ stats.days }} days)</div></div>
+  <div class="card"><div class="v">{{ stats.repositories }}</div><div class="k">Repositories</div></div>
+  <div class="card"><div class="v">{{ stats.findings_by_severity.get("critical", 0) }}</div><div class="k">Critical findings (evidence-gated)</div></div>
+  <div class="card"><div class="v">{{ "%.1f"|format(stats.latency_p50_s) if stats.latency_p50_s is not none else "–" }} s</div><div class="k">Latency p50 (p95 {{ "%.1f"|format(stats.latency_p95_s) if stats.latency_p95_s is not none else "–" }} s)</div></div>
+  <div class="card"><div class="v">${{ "%.3f"|format(stats.cost_p50_usd) if stats.cost_p50_usd is not none else "–" }}</div><div class="k">LLM cost per PR p50 (p95 ${{ "%.3f"|format(stats.cost_p95_usd) if stats.cost_p95_usd is not none else "–" }})</div></div>
+  <div class="card"><div class="v">{{ stats.awaiting_approval }}</div><div class="k">Awaiting maintainer approval</div></div>
+</div>

@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="7" failures="7" errors="0" time="0.213735748">
+    <testsuite name="src/__ai_tests__/user.ai.test.ts" timestamp="2026-11-08T01:23:20.334Z" hostname="c5def89207f2" tests="7" failures="7" errors="0" skipped="0" time="0.213735748">
+        <testcase classname="src/__ai_tests__/user.ai.test.ts" name="cases &gt; expect toBe" time="0.004953475">
+            <failure message="expected 2 to be 3 // Object.is equality" type="AssertionError">
+AssertionError: expected 2 to be 3 // Object.is equality
+
+- Expected
++ Received
+
+- 3
++ 2
+
+ ❯ src/__ai_tests__/user.ai.test.ts:6:43
+            </failure>
+        </testcase>
+        <testcase classname="src/__ai_tests__/user.ai.test.ts" name="cases &gt; product typeerror inside expect" time="0.000685967">
+            <failure message="Cannot read properties of undefined (reading &apos;name&apos;)" type="TypeError">
+TypeError: Cannot read properties of undefined (reading &apos;name&apos;)
+ ❯ getUser src/user.ts:2:86
+ ❯ src/__ai_tests__/user.ai.test.ts:7:56
+            </failure>
+        </testcase>
+        <testcase classname="src/__ai_tests__/user.ai.test.ts" name="cases &gt; product assertion" time="0.000610129">
+            <failure message="id must be an integer" type="AssertionError">
+AssertionError: id must be an integer
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ checked src/user.ts:3:55
+ ❯ src/__ai_tests__/user.ai.test.ts:8:42
+            </failure>
+        </testcase>
+        <testcase classname="src/__ai_tests__/user.ai.test.ts" name="cases &gt; toThrow missing" time="0.001840394">
+            <failure message="expected [Function] to throw an error" type="AssertionError">
+AssertionError: expected [Function] to throw an error
+ ❯ src/__ai_tests__/user.ai.test.ts:9:58
+            </failure>
+        </testcase>
+        <testcase classname="src/__ai_tests__/user.ai.test.ts" name="cases &gt; node assert in test" time="0.000692142">
+            <failure message="Expected values to be strictly equal:
+
+2 !== 3
+" type="AssertionError">
+AssertionError: Expected values to be strictly equal:
+
+2 !== 3
+
+
+- Expected
++ Received
+
+- 3
++ 2
+
+ ❯ src/__ai_tests__/user.ai.test.ts:10:44
+            </failure>
+        </testcase>
+        <testcase classname="src/__ai_tests__/user.ai.test.ts" name="cases &gt; timeout" time="0.202026532">
+            <failure message="Test timed out in 200ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with &quot;testTimeout&quot;." type="Error">
+Error: Test timed out in 200ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with &quot;testTimeout&quot;.
+ ❯ src/__ai_tests__/user.ai.test.ts:11:3
+            </failure>
+        </testcase>
+        <testcase classname="src/__ai_tests__/user.ai.test.ts" name="cases &gt; expect toEqual" time="0.001944474">
+            <failure message="expected { a: 1 } to deeply equal { a: 2 }" type="AssertionError">
+AssertionError: expected { a: 1 } to deeply equal { a: 2 }
+
+- Expected
++ Received
+
+  {
+-   &quot;a&quot;: 2,
++   &quot;a&quot;: 1,
+  }
+
+ ❯ src/__ai_tests__/user.ai.test.ts:12:49
+            </failure>
+        </testcase>
+    </testsuite>
+</testsuites>

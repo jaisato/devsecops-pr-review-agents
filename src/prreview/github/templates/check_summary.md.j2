@@ -1,0 +1,28 @@
+**{{ headline }}**
+
+{% if counts %}
+| Critical | High | Medium | Low | Info |
+|---|---|---|---|---|
+| {{ counts.get("critical", 0) }} | {{ counts.get("high", 0) }} | {{ counts.get("medium", 0) }} | {{ counts.get("low", 0) }} | {{ counts.get("info", 0) }} |
+{% endif %}
+
+{% for line in lines %}
+- {{ line }}
+{% endfor %}
+{% if skipped is defined and skipped %}
+
+**Files not analysed**
+
+{% for s in skipped[:30] %}
+- {{ s.path | icode }}: {{ s.reason }}
+{% endfor %}
+{% if skipped | length > 30 %}
+- …and {{ skipped | length - 30 }} more
+{% endif %}
+{% endif %}
+{% if trace_url %}
+
+[Agent trace (Langfuse)]({{ trace_url | url }})
+{% endif %}
+
+<sub>{{ disclosure }}</sub>

@@ -1,0 +1,27 @@
+{
+  "id": "js-sqli-001",
+  "language": "javascript",
+  "kind": "vulnerable",
+  "title": "Filter and sort order history",
+  "body": "Customers can filter their order history by status and sort by date, total or status.",
+  "base_files": {
+    "src/repositories/orders.js": "const pool = require('../db/pool');\n\nasync function findOrdersForCustomer(customerId) {\n  const [rows] = await pool.execute(\n    'SELECT id, status, total_cents, created_at FROM orders WHERE customer_id = ? ORDER BY created_at DESC',\n    [customerId],\n  );\n  return rows;\n}\n\nmodule.exports = { findOrdersForCustomer };\n",
+    "src/routes/orders.js": "const express = require('express');\nconst { requireLogin } = require('../middleware/auth');\nconst { findOrdersForCustomer } = require('../repositories/orders');\n\nconst router = express.Router();\n\nrouter.get('/orders', requireLogin, async (req, res) => {\n  res.json(await findOrdersForCustomer(req.session.customerId));\n});\n\nmodule.exports = router;\n"
+  },
+  "head_files": {
+    "src/repositories/orders.js": "const pool = require('../db/pool');\n\nconst SORTABLE = new Set(['created_at', 'total_cents', 'status']);\n\nasync function findOrdersForCustomer(customerId, { status, sort = 'created_at' } = {}) {\n  const orderBy = SORTABLE.has(sort) ? sort : 'created_at';\n  let sql = 'SELECT id, status, total_cents, created_at FROM orders WHERE customer_id = ?';\n  if (status) {\n    sql += ` AND status = '${status}'`;\n  }\n  const [rows] = await pool.query(`${sql} ORDER BY ${orderBy} DESC`, [customerId]);\n  return rows;\n}\n\nmodule.exports = { findOrdersForCustomer };\n",
+    "src/routes/orders.js": "const express = require('express');\nconst { requireLogin } = require('../middleware/auth');\nconst { findOrdersForCustomer } = require('../repositories/orders');\n\nconst router = express.Router();\n\nrouter.get('/orders', requireLogin, async (req, res) => {\n  const orders = await findOrdersForCustomer(req.session.customerId, {\n    status: req.query.status,\n    sort: req.query.sort,\n  });\n  res.json(orders);\n});\n\nmodule.exports = router;\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-89",
+      "path": "src/repositories/orders.js",
+      "line": 9,
+      "severity": "critical",
+      "category": "sql_injection",
+      "tolerance": 3
+    }
+  ],
+  "notes": "The sort column is allow-listed, but `status` from the query string is concatenated into the\nSQL text; `status=x' OR '1'='1` returns every customer's orders and UNION-based reads are possible.",
+  "source": "handcrafted"
+}

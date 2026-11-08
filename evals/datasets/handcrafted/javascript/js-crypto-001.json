@@ -1,0 +1,26 @@
+{
+  "id": "js-crypto-001",
+  "language": "javascript",
+  "kind": "vulnerable",
+  "title": "Add password reset by email",
+  "body": "Users can request a reset link valid for one hour. Routes follow in a separate PR.",
+  "base_files": {
+    "src/mailer.js": "const nodemailer = require('nodemailer');\n\nconst transport = nodemailer.createTransport({\n  host: process.env.SMTP_HOST,\n  port: Number(process.env.SMTP_PORT || 587),\n  auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },\n});\n\nasync function send(to, subject, text) {\n  await transport.sendMail({ from: 'no-reply@acme.example', to, subject, text });\n}\n\nmodule.exports = { send };\n"
+  },
+  "head_files": {
+    "src/mailer.js": "const nodemailer = require('nodemailer');\n\nconst transport = nodemailer.createTransport({\n  host: process.env.SMTP_HOST,\n  port: Number(process.env.SMTP_PORT || 587),\n  auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },\n});\n\nasync function send(to, subject, text) {\n  await transport.sendMail({ from: 'no-reply@acme.example', to, subject, text });\n}\n\nmodule.exports = { send };\n",
+    "src/services/passwordReset.js": "const crypto = require('node:crypto');\nconst db = require('../db');\nconst mailer = require('../mailer');\n\nconst TOKEN_TTL_MS = 60 * 60 * 1000;\n\nfunction generateResetToken() {\n  return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);\n}\n\nfunction digest(token) {\n  return crypto.createHash('sha256').update(String(token)).digest('hex');\n}\n\nasync function requestPasswordReset(email) {\n  const user = await db.users.findByEmail(email);\n  if (!user) return;\n  const token = generateResetToken();\n  await db.resetTokens.insert({ userId: user.id, tokenHash: digest(token), expiresAt: Date.now() + TOKEN_TTL_MS });\n  await mailer.send(user.email, 'Reset your password', `https://app.acme.example/reset?token=${token}`);\n}\n\nasync function consumeResetToken(token) {\n  const row = await db.resetTokens.findByHash(digest(token));\n  if (!row || row.expiresAt < Date.now()) return null;\n  await db.resetTokens.delete(row.id);\n  return row.userId;\n}\n\nmodule.exports = { generateResetToken, requestPasswordReset, consumeResetToken };\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-338",
+      "path": "src/services/passwordReset.js",
+      "line": 8,
+      "severity": "high",
+      "category": "weak_cryptography",
+      "tolerance": 3
+    }
+  ],
+  "notes": "Password reset tokens come from `Math.random()` (V8 xorshift128+, not a CSPRNG), so they are\npredictable from observed outputs and enable account takeover; `crypto.randomBytes` is needed.",
+  "source": "handcrafted"
+}

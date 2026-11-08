@@ -1,0 +1,16 @@
+{
+  "id": "ts-clean-001",
+  "language": "typescript",
+  "kind": "clean",
+  "title": "Generate session ids and CSRF tokens with node:crypto",
+  "body": "Replaces `Math.random()` based identifiers flagged in the last pentest (finding PT-07).",
+  "base_files": {
+    "src/session/ids.ts": "export function newSessionId(): string {\n  return Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 10)).join(\"\");\n}\n\nexport function newCsrfToken(): string {\n  return Math.random().toString(36).slice(2);\n}\n\nexport function newRequestId(): string {\n  return `req_${Date.now().toString(36)}`;\n}\n"
+  },
+  "head_files": {
+    "src/session/ids.ts": "import { randomBytes, randomUUID } from \"node:crypto\";\n\nexport function newSessionId(): string {\n  return randomBytes(32).toString(\"base64url\");\n}\n\nexport function newCsrfToken(): string {\n  return randomBytes(24).toString(\"base64url\");\n}\n\nexport function newRequestId(): string {\n  return `req_${randomUUID()}`;\n}\n"
+  },
+  "labels": [],
+  "notes": "Security fix: identifiers now come from the CSPRNG (`randomBytes`, `randomUUID`); nothing weak remains.",
+  "source": "handcrafted"
+}

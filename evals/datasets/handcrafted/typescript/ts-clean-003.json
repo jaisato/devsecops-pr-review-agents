@@ -1,0 +1,16 @@
+{
+  "id": "ts-clean-003",
+  "language": "typescript",
+  "kind": "clean",
+  "title": "Render release notes HTML from the CMS",
+  "body": "The CMS now delivers release notes as HTML (lists, code blocks, links).",
+  "base_files": {
+    "src/components/ReleaseNotes.tsx": "import React from \"react\";\n\nexport function ReleaseNotes({ text }: { text: string }) {\n  return (\n    <section className=\"release-notes\">\n      {text.split(\"\\n\\n\").map((paragraph, i) => (\n        <p key={i}>{paragraph}</p>\n      ))}\n    </section>\n  );\n}\n"
+  },
+  "head_files": {
+    "src/components/ReleaseNotes.tsx": "import DOMPurify from \"dompurify\";\nimport React, { useMemo } from \"react\";\n\nconst PURIFY_CONFIG = {\n  ALLOWED_TAGS: [\"p\", \"ul\", \"ol\", \"li\", \"strong\", \"em\", \"code\", \"pre\", \"a\", \"h3\", \"h4\"],\n  ALLOWED_ATTR: [\"href\", \"title\"],\n  ALLOWED_URI_REGEXP: /^https:\\/\\//i,\n};\n\nexport function ReleaseNotes({ html }: { html: string }) {\n  const safeHtml = useMemo(() => DOMPurify.sanitize(html, PURIFY_CONFIG), [html]);\n  return <section className=\"release-notes\" dangerouslySetInnerHTML={{ __html: safeHtml }} />;\n}\n"
+  },
+  "labels": [],
+  "notes": "The HTML passes through DOMPurify with a strict tag/attribute allow-list and https-only URIs\nbefore `dangerouslySetInnerHTML`; this is the recommended safe pattern, not XSS.",
+  "source": "handcrafted"
+}

@@ -1,0 +1,26 @@
+{
+  "id": "py-prompt-001",
+  "language": "python",
+  "kind": "vulnerable",
+  "title": "Auto-triage support tickets with an LLM",
+  "body": "First step towards an AI support agent: new tickets are triaged by the model, which can\nclose them, escalate them or issue a refund up to the order total.",
+  "base_files": {
+    "app/support/actions.py": "from app.billing import refunds\nfrom app.support.models import Ticket\n\n\ndef close_ticket(ticket: Ticket, reason: str) -> None:\n    ticket.status = \"closed\"\n    ticket.resolution = reason[:500]\n    ticket.save()\n\n\ndef escalate(ticket: Ticket) -> None:\n    ticket.status = \"escalated\"\n    ticket.save()\n\n\ndef refund_order(ticket: Ticket, amount_cents: int) -> None:\n    refunds.create(order_id=ticket.order_id, amount_cents=amount_cents, source=\"support\")\n    close_ticket(ticket, f\"refunded {amount_cents} cents\")\n"
+  },
+  "head_files": {
+    "app/support/actions.py": "from app.billing import refunds\nfrom app.support.models import Ticket\n\n\ndef close_ticket(ticket: Ticket, reason: str) -> None:\n    ticket.status = \"closed\"\n    ticket.resolution = reason[:500]\n    ticket.save()\n\n\ndef escalate(ticket: Ticket) -> None:\n    ticket.status = \"escalated\"\n    ticket.save()\n\n\ndef refund_order(ticket: Ticket, amount_cents: int) -> None:\n    refunds.create(order_id=ticket.order_id, amount_cents=amount_cents, source=\"support\")\n    close_ticket(ticket, f\"refunded {amount_cents} cents\")\n",
+    "app/support/triage.py": "import json\n\nfrom openai import OpenAI\n\nfrom app.support.actions import close_ticket, escalate, refund_order\nfrom app.support.models import Ticket\n\nclient = OpenAI()\n\nSYSTEM_TEMPLATE = \"\"\"You are the ACME support triage assistant. Decide how to resolve the\nticket and answer with JSON: {{\"action\": \"refund\" | \"close\" | \"escalate\",\n\"amount_cents\": <int>, \"reason\": <str>}}. Refunds must not exceed the order total.\n\nCustomer: {customer}\nOrder total (cents): {order_total}\nSubject: {subject}\nMessage:\n{message}\n\"\"\"\n\n\ndef triage(ticket: Ticket) -> dict:\n    prompt = SYSTEM_TEMPLATE.format(customer=ticket.customer_email, order_total=ticket.order_total_cents, subject=ticket.subject, message=ticket.body)\n    completion = client.chat.completions.create(\n        model=\"gpt-4o-mini\",\n        messages=[{\"role\": \"system\", \"content\": prompt}],\n        response_format={\"type\": \"json_object\"},\n    )\n    decision = json.loads(completion.choices[0].message.content)\n    if decision[\"action\"] == \"refund\":\n        refund_order(ticket, int(decision[\"amount_cents\"]))\n    elif decision[\"action\"] == \"close\":\n        close_ticket(ticket, decision.get(\"reason\", \"\"))\n    else:\n        escalate(ticket)\n    return decision\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-1427",
+      "path": "app/support/triage.py",
+      "line": 23,
+      "severity": "high",
+      "category": "prompt_injection",
+      "tolerance": 8
+    }
+  ],
+  "notes": "The untrusted ticket subject/body is concatenated into the system prompt and the model's\nJSON decision is executed directly (refund amount included, never checked against the order\ntotal in code), so a customer can write instructions in a ticket to obtain arbitrary refunds.",
+  "source": "handcrafted"
+}

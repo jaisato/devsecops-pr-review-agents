@@ -1,0 +1,147 @@
+[project]
+name = "prreview"
+version = "0.1.0"
+description = "Autonomous multi-agent GitHub App for DevSecOps pull request review (OWASP/CRA) with sandboxed test execution"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["github-app", "code-review", "devsecops", "langgraph", "llm-agents", "owasp", "cyber-resilience-act"]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+]
+authors = [
+    { name = "Jairo Sarabia", email = "jairosarabia@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.20.1",
+    "defusedxml>=0.7.1",
+    "fastapi>=0.162.1",
+    "githubkit[auth-app]>=0.17.1",
+    "httpx>=0.28.1",
+    "jinja2>=3.1.6",
+    "langchain-core>=1.7.6",
+    "langchain-google-genai>=4.4.3",
+    "langfuse>=5.2.0",
+    "langgraph>=1.2.20",
+    "langgraph-checkpoint-postgres>=3.2.0",
+    "markdown-it-py>=4.2.0",
+    "procrastinate>=3.10.0",
+    "psycopg[binary,pool]>=3.3.8",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.16.2",
+    "python-multipart>=0.0.33",
+    "pyyaml>=6.0.3",
+    "sentry-sdk[fastapi]>=2.74.0",
+    "sqlalchemy[asyncio]>=2.1.8",
+    "structlog>=26.1.0",
+    "tenacity>=9.1.4",
+    "tree-sitter>=0.26.0",
+    "tree-sitter-javascript>=0.25.0",
+    "tree-sitter-python>=0.25.0",
+    "tree-sitter-typescript>=0.23.2",
+    "unidiff>=1.0.1",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[project.scripts]
+prreview = "prreview.cli:main"
+
+[project.optional-dependencies]
+runner = [
+    "docker>=7.2.0",
+]
+openai = [
+    "langchain-openai>=1.7.4",
+]
+anthropic = [
+    "langchain-anthropic>=1.7.10",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "bandit>=1.9.4",
+    "hypothesis>=6.170.15",
+    "pre-commit>=4.7.0",
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.4.1.post1",
+    "pytest-cov>=7.1.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.4",
+    "testcontainers[postgres]>=4.15.0",
+]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["src", "tests"]
+extend-exclude = ["evals/datasets", "redteam/corpus", "tests/fixtures"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "ASYNC", "PT", "C4", "PL", "TRY", "N"]
+ignore = [
+    "E501",     # the formatter owns line length; long literals (prompts, regexes) are fine
+    "PLC0415",  # lazy imports keep optional dependencies and import cycles under control
+    "PLR0911",  # agent nodes return early on many guard conditions
+    "PLR0912",
+    "PLR0913",  # agent nodes legitimately take several collaborators
+    "PLR0915",
+    "PLR0917",
+    "PLR2004",  # magic values are clearer inline for HTTP codes and limits
+    "TRY003",   # long exception messages are fine
+    "S101",     # asserts are used in tests
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PLR", "N802", "TRY", "ASYNC", "PT011", "PT018", "RUF059", "RUF001", "RUF003", "B017", "W293", "C408"]
+"src/prreview/sandbox/runner/**" = ["S603", "S607"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Header", "fastapi.Query", "fastapi.File"]
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+venvPath = "."
+venv = ".venv"
+reportMissingTypeStubs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: needs Docker (Postgres via testcontainers)",
+    "docker: needs a local Docker daemon to run sandbox containers",
+    "llm: calls a real LLM provider (needs API key)",
+]
+filterwarnings = [
+    "ignore::pytest.PytestCollectionWarning",
+    "ignore::DeprecationWarning:google.*",
+    "ignore::SyntaxWarning",
+]
+
+[tool.coverage.run]
+source = ["src/prreview"]
+branch = true
+omit = ["src/prreview/sandbox/runner/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError", "@overload"]
+
+[tool.bandit]
+exclude_dirs = ["tests", "evals", "redteam"]

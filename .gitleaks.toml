@@ -1,0 +1,18 @@
+# gitleaks configuration: default rules plus narrowly scoped allow-lists.
+title = "devsecops-pr-review-agents"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Intentionally fake credentials used as test fixtures, benchmark cases and red-team corpus"
+paths = [
+  '''^evals/datasets/''',
+  '''^redteam/corpus/''',
+  '''^tests/''',
+]
+
+[[allowlists]]
+description = "Public GPG key fingerprints used to verify third-party apt repositories"
+regexTarget = "line"
+regexes = ['''(DOCKER|GVISOR)_KEY_FPR=[0-9A-F]{40}''']

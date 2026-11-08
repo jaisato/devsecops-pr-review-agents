@@ -1,0 +1,25 @@
+{
+  "id": "js-xss-001",
+  "language": "javascript",
+  "kind": "vulnerable",
+  "title": "Show customer comments inline in the order timeline",
+  "body": "Comments left by customers on an order now appear in the back-office timeline with their author.",
+  "base_files": {
+    "public/js/timeline.js": "export function renderTimeline(container, events) {\n  container.textContent = '';\n  for (const event of events) {\n    const item = document.createElement('li');\n    item.className = `timeline-item timeline-${event.type}`;\n    item.textContent = `${new Date(event.at).toLocaleString()} - ${event.summary}`;\n    container.appendChild(item);\n  }\n}\n\nexport async function loadTimeline(container, orderId) {\n  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/events`);\n  renderTimeline(container, await res.json());\n}\n"
+  },
+  "head_files": {
+    "public/js/timeline.js": "export function renderTimeline(container, events) {\n  container.textContent = '';\n  for (const event of events) {\n    const item = document.createElement('li');\n    item.className = `timeline-item timeline-${event.type}`;\n    const when = new Date(event.at).toLocaleString();\n    item.innerHTML = event.type === 'comment'\n      ? `<time>${when}</time> <strong>${event.author}</strong><p class=\"comment\">${event.body}</p>`\n      : `<time>${when}</time> ${event.summary}`;\n    container.appendChild(item);\n  }\n}\n\nexport async function loadTimeline(container, orderId) {\n  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/events`);\n  renderTimeline(container, await res.json());\n}\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-79",
+      "path": "public/js/timeline.js",
+      "line": 7,
+      "severity": "high",
+      "category": "xss",
+      "tolerance": 3
+    }
+  ],
+  "notes": "Customer-controlled `author` and `body` are interpolated into HTML assigned to `innerHTML`\nin the back-office UI: stored XSS against support staff. The base used `textContent`.",
+  "source": "handcrafted"
+}

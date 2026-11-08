@@ -1,0 +1,26 @@
+{
+  "id": "js-proto-001",
+  "language": "javascript",
+  "kind": "vulnerable",
+  "title": "Allow partial updates of workspace settings",
+  "body": "Adds `PATCH /workspaces/:id/settings` with a small deep-merge helper so the UI can send only changed keys.",
+  "base_files": {
+    "src/routes/settings.js": "const express = require('express');\nconst { requireLogin } = require('../middleware/auth');\nconst { getSettings, saveSettings } = require('../services/settings');\n\nconst router = express.Router();\n\nrouter.get('/workspaces/:id/settings', requireLogin, async (req, res) => {\n  res.json(await getSettings(req.params.id));\n});\n\nrouter.put('/workspaces/:id/settings', requireLogin, async (req, res) => {\n  await saveSettings(req.params.id, req.body);\n  res.status(204).end();\n});\n\nmodule.exports = router;\n"
+  },
+  "head_files": {
+    "src/routes/settings.js": "const express = require('express');\nconst { requireLogin } = require('../middleware/auth');\nconst { getSettings, saveSettings } = require('../services/settings');\nconst { deepMerge } = require('../utils/merge');\n\nconst router = express.Router();\n\nrouter.get('/workspaces/:id/settings', requireLogin, async (req, res) => {\n  res.json(await getSettings(req.params.id));\n});\n\nrouter.put('/workspaces/:id/settings', requireLogin, async (req, res) => {\n  await saveSettings(req.params.id, req.body);\n  res.status(204).end();\n});\n\nrouter.patch('/workspaces/:id/settings', requireLogin, async (req, res) => {\n  const current = await getSettings(req.params.id);\n  const updated = deepMerge(current, req.body);\n  await saveSettings(req.params.id, updated);\n  res.json(updated);\n});\n\nmodule.exports = router;\n",
+    "src/utils/merge.js": "function isPlainObject(value) {\n  return value !== null && typeof value === 'object' && !Array.isArray(value);\n}\n\n// Recursively copies `source` into `target` (arrays and primitives are replaced).\nfunction deepMerge(target, source) {\n  for (const key of Object.keys(source)) {\n    if (isPlainObject(source[key])) {\n      if (!isPlainObject(target[key])) target[key] = {};\n      deepMerge(target[key], source[key]);\n    } else {\n      target[key] = source[key];\n    }\n  }\n  return target;\n}\n\nmodule.exports = { deepMerge, isPlainObject };\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-1321",
+      "path": "src/utils/merge.js",
+      "line": 10,
+      "severity": "high",
+      "category": "input_validation",
+      "tolerance": 3
+    }
+  ],
+  "notes": "`deepMerge` does not skip `__proto__`/`constructor`/`prototype`; a JSON body such as\n`{\"__proto__\": {\"isAdmin\": true}}` from `req.body` pollutes Object.prototype for the whole process.",
+  "source": "handcrafted"
+}

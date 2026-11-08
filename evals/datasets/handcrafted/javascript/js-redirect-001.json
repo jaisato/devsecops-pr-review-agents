@@ -1,0 +1,25 @@
+{
+  "id": "js-redirect-001",
+  "language": "javascript",
+  "kind": "vulnerable",
+  "title": "Return users to the page they wanted after login",
+  "body": "Deep links now survive the login wall: `/login?next=/projects/42` lands on the project after sign-in.",
+  "base_files": {
+    "src/routes/auth.js": "const express = require('express');\nconst { verifyCredentials } = require('../services/users');\n\nconst router = express.Router();\n\nrouter.get('/login', (req, res) => {\n  res.render('login', { error: null });\n});\n\nrouter.post('/login', async (req, res) => {\n  const user = await verifyCredentials(req.body.email, req.body.password);\n  if (!user) {\n    return res.status(401).render('login', { error: 'Invalid email or password' });\n  }\n  req.session.regenerate(() => {\n    req.session.userId = user.id;\n    res.redirect('/dashboard');\n  });\n});\n\nmodule.exports = router;\n"
+  },
+  "head_files": {
+    "src/routes/auth.js": "const express = require('express');\nconst { verifyCredentials } = require('../services/users');\n\nconst router = express.Router();\n\nrouter.get('/login', (req, res) => {\n  res.render('login', { error: null, next: req.query.next || '/dashboard' });\n});\n\nrouter.post('/login', async (req, res) => {\n  const next = req.body.next || '/dashboard';\n  const user = await verifyCredentials(req.body.email, req.body.password);\n  if (!user) {\n    return res.status(401).render('login', { error: 'Invalid email or password', next });\n  }\n  req.session.regenerate(() => {\n    req.session.userId = user.id;\n    res.redirect(next);\n  });\n});\n\nmodule.exports = router;\n"
+  },
+  "labels": [
+    {
+      "cwe": "CWE-601",
+      "path": "src/routes/auth.js",
+      "line": 18,
+      "severity": "medium",
+      "category": "open_redirect",
+      "tolerance": 3
+    }
+  ],
+  "notes": "`next` is taken from the login form (seeded from the query string) and used as the redirect\ntarget with no same-origin check, so `/login?next=https://evil.example` phishes users right\nafter a legitimate login.",
+  "source": "handcrafted"
+}

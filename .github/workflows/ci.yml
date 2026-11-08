@@ -1,0 +1,118 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: lint, types, unit and graph tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --all-extras
+      - run: uv run ruff check src tests
+      - run: uv run ruff format --check src tests
+      - run: uv run pyright
+      - name: unit + graph end-to-end tests (coverage gate)
+        run: uv run pytest tests/unit tests/e2e -q --cov --cov-report=xml --cov-fail-under=80
+        env:
+          LANGGRAPH_STRICT_MSGPACK: "true"
+      - name: dataset schemas
+        run: uv run python -c "from pathlib import Path; from prreview.evals.dataset import EvalCase, RedTeamCase, load_cases; print(len(load_cases(Path('evals/datasets/handcrafted'), EvalCase)), len(load_cases(Path('redteam/corpus'), RedTeamCase)))"
+
+  integration:
+    name: integration (Postgres)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: prreview
+          POSTGRES_PASSWORD: prreview
+          POSTGRES_DB: prreview
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U prreview" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run pytest tests/integration -q -m "integration and not docker"
+        env:
+          PRREVIEW_TEST_DATABASE_URL: postgresql://prreview:prreview@localhost:5432/prreview
+          LANGGRAPH_STRICT_MSGPACK: "true"
+
+  sandbox:
+    name: sandbox isolation (Docker + gVisor)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - name: install gVisor (runsc) as a Docker runtime
+        run: |
+          curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" \
+            | sudo tee /etc/apt/sources.list.d/gvisor.list > /dev/null
+          sudo apt-get update && sudo apt-get install -y runsc
+          sudo runsc install
+          sudo systemctl restart docker
+          docker info --format '{{json .Runtimes}}'
+      - run: make sandbox-images
+      - name: egress proxy (allow-list) on an internal network
+        run: |
+          # gVisor's netstack bypasses Docker's embedded DNS, so sandboxes reach the proxy by IP
+          # (same fixed address as infra/runner/docker-compose.yml).
+          docker network create --internal --subnet 172.30.0.0/24 prreview-sandbox-egress
+          docker run -d --name prreview-egress --network bridge -v "$PWD/infra/dev/squid.conf:/etc/squid/squid.conf:ro" ubuntu/squid:6.6-24.04_edge
+          docker network connect --ip 172.30.0.2 --alias egress-proxy prreview-sandbox-egress prreview-egress
+      - run: uv sync --frozen --extra runner
+      - name: abuse suite and runner tests under gVisor
+        run: uv run pytest tests/integration/test_sandbox_docker.py -q -m docker
+        env:
+          PRREVIEW_RUNNER_RUNTIME: runsc
+          PRREVIEW_RUNNER_PROXY_URL: http://172.30.0.2:3128
+
+  security:
+    name: security scans of this repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # gitleaks-action lists the pull request commits to scan only the PR range.
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: uv sync --frozen
+      - name: bandit (SAST)
+        run: uv run bandit -c pyproject.toml -r src -q
+      - name: gitleaks (secrets)
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Findings go to the job summary and artifact; PR comments would need pull-requests: write.
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          # .gitleaks.toml uses [[allowlists]] (gitleaks >= 8.25); same version as the tools image.
+          GITLEAKS_VERSION: "8.30.1"
+      - name: OSV-Scanner (dependencies, CRA Annex I)
+        run: |
+          curl -fsSL -o osv-scanner https://github.com/google/osv-scanner/releases/download/v2.7.0/osv-scanner_linux_amd64
+          chmod +x osv-scanner
+          ./osv-scanner scan source --lockfile uv.lock

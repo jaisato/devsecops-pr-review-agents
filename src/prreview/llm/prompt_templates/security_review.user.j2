@@ -1,0 +1,36 @@
+Repository: {{ repo }} - pull request #{{ number }}
+Change intent (from the Diff Analyzer, may be wrong): {{ intent }}
+
+{% if suppressed -%}
+Maintainers previously dismissed these issues in this repository (do not re-report unless clearly different):
+{% filter untrusted("dismissed_findings", nonce) -%}
+{% for s in suppressed -%}
+- {{ s }}
+{% endfor -%}
+{% endfilter %}
+
+{% endif -%}
+Static analysis results for these files (ids are referenced by `confirms_static_ids` / `static_verdicts`; titles and paths come from the tools and the pull request):
+{% if static_findings -%}
+{% filter untrusted("static_analysis", nonce) -%}
+{% for f in static_findings -%}
+- id={{ f.id }} tool={{ f.tool }} rule={{ f.rule_id }} {{ f.location.path }}:{{ f.location.start_line }} severity={{ f.severity }} cwe={{ f.cwe | join(",") }} :: {{ f.title }}
+{% endfor -%}
+{% endfilter %}
+{% else -%}
+- none
+{% endif -%}
+Deterministic hotspot hints:
+{% if hotspots -%}
+{% filter untrusted("hotspots", nonce) -%}
+{% for h in hotspots -%}
+- {{ h.path }}:{{ h.line }} {{ h.category }}
+{% endfor -%}
+{% endfilter %}
+{% else -%}
+- none
+{% endif -%}
+Files under review (repository content; each block starts with `### <path> (<language>)` followed by numbered lines of the NEW version; `>` marks changed lines):
+{% for f in files %}
+{{ f.body }}
+{% endfor %}
