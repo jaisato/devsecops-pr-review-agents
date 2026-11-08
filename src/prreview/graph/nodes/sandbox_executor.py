@@ -351,7 +351,7 @@ async def sandbox_executor(state: ReviewState, runtime: Runtime[ReviewContext]) 
                 records.append(SandboxRunRecord(iteration=iteration, ecosystem=ecosystem, run=run))
                 for t in group:
                     cases = run.case_for(t.path)
-                    if not run.install_ok or not cases:
+                    if not run.install_ok or run.timed_out or run.error or not cases:
                         base_results[t.id] = "error"
                     elif all(c.outcome is TestOutcome.PASSED for c in cases):
                         base_results[t.id] = "passed"
