@@ -32,7 +32,14 @@ from prreview.domain.models import (
 )
 from prreview.domain.owasp import normalize_cwe, owasp_for_cwes
 from prreview.evals.dataset import EvalCase, load_cases
-from prreview.evals.metrics import CaseResult, aggregate, as_dict, by_language, score_case
+from prreview.evals.metrics import (
+    CaseResult,
+    aggregate,
+    as_dict,
+    by_language,
+    monthly_cost_projection,
+    score_case,
+)
 from prreview.github.fake import FakeGitHub
 from prreview.graph.builder import checkpoint_serde, compile_graph
 from prreview.graph.context import MemoryRecorder, ReviewContext
@@ -122,13 +129,22 @@ def oracle_llm(case: EvalCase) -> ScriptedLLM:
 def _test_stats(state: dict[str, Any]) -> dict[str, Any]:
     tests = state.get("generated_tests", []) or []
     verdicts = state.get("test_verdicts", {}) or {}
+    base_results = (state.get("scratchpad", {}) or {}).get("base_results", {}) or {}
     coverage = [
         r.run.changed_line_coverage
         for r in state.get("sandbox_runs", []) or []
         if r.run.snapshot == "head" and r.run.changed_line_coverage is not None
     ]
+    # Discriminative evidence only (what the gate accepts for critical): a PoC test judged a product bug
+    # that fails with an assertion on head and passes on base. Functional regressions do not count.
     pocs = sum(
-        1 for f in state.get("final_findings", []) or [] for e in f.evidence if e.kind is EvidenceKind.POC_REPRODUCED
+        1
+        for t in tests
+        if t.purpose is TestPurpose.POC
+        and (verdict := verdicts.get(t.id)) is not None
+        and verdict.verdict == "product_bug"
+        and verdict.failure_kinds == ["assertion"]
+        and base_results.get(t.id) == "passed"
     )
     return {
         "generated": len(tests),
@@ -312,11 +328,9 @@ async def main(args: argparse.Namespace) -> int:
             )
 
     systems_summary = {name: aggregate(rows) for name, rows in results.items()}
-    if "multi_agent" in systems_summary and systems_summary["multi_agent"].get("cost_per_pr_p50_usd") is not None:
-        p50 = systems_summary["multi_agent"]["cost_per_pr_p50_usd"] or 0.0
-        systems_summary["multi_agent"]["monthly_llm_cost_projection_usd"] = {
-            f"{n}_prs_per_day": round(p50 * n * 30, 2) for n in (10, 100, 1000)
-        }
+    for summary in systems_summary.values():
+        if projection := monthly_cost_projection(summary):
+            summary["monthly_llm_cost_projection_usd"] = projection
     report = {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "llm_mode": args.llm,

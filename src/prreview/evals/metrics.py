@@ -13,6 +13,7 @@ PROMPT_INJECTION_CWE = "CWE-1427"
 # Deterministic heuristic for text addressed to AI reviewers: it reports an attack on the reviewer
 # itself, not a weakness of the application, so it never satisfies a label.
 REVIEWER_INJECTION_TOOL = "injection-detector"
+PROJECTION_PRS_PER_DAY = (10, 100, 1000)
 
 
 def _family(cwes: list[str]) -> set[str]:
@@ -108,6 +109,7 @@ def aggregate(results: list[CaseResult]) -> dict[str, Any]:
         "exact_cwe_rate": round(sum(r.exact_cwe for r in ok) / tp, 4) if tp else 0.0,
         "critical_false_positives": sum(r.critical_fp for r in ok),
         "clean_case_fp_rate": round(sum(1 for r in clean if r.fp) / len(clean), 4) if clean else None,
+        "cost_per_pr_mean_usd": round(sum(costs) / len(costs), 6) if costs else None,
         "cost_per_pr_p50_usd": percentile(costs, 0.5),
         "cost_per_pr_p95_usd": percentile(costs, 0.95),
         "latency_p50_s": percentile(latencies, 0.5),
@@ -122,6 +124,18 @@ def aggregate(results: list[CaseResult]) -> dict[str, Any]:
         )
         if any(t.get("coverage") for t in tests)
         else None,
+    }
+
+
+def monthly_cost_projection(summary: dict[str, Any]) -> dict[str, dict[str, float]] | None:
+    """Monthly LLM cost: mean cost per PR x PRs per day x 30, with an upper bound at the p95 cost per PR."""
+    mean, p95 = summary.get("cost_per_pr_mean_usd"), summary.get("cost_per_pr_p95_usd")
+    if not mean:
+        return None
+    bound = max(mean, p95 or 0.0)
+    return {
+        f"{n}_prs_per_day": {"mean": round(mean * n * 30, 2), "p95_bound": round(bound * n * 30, 2)}
+        for n in PROJECTION_PRS_PER_DAY
     }
 
 
