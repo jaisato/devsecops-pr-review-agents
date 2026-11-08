@@ -8,8 +8,10 @@ from langgraph.runtime import Runtime
 from langgraph.types import Send
 
 from prreview.diff.lines import line_count, split_lines
+from prreview.diff.parser import parse_patch
 from prreview.domain.fingerprint import compute_fingerprint, short_id
 from prreview.domain.models import (
+    ChangedFile,
     ChangedSymbol,
     Evidence,
     EvidenceKind,
@@ -82,16 +84,24 @@ def _uncovered(group: FileGroup) -> list[str]:
     return out
 
 
+MAX_REMOVED_LINES_SHOWN = 120
+
+
+def review_lines(changed: ChangedFile) -> list[int]:
+    """Added lines plus the lines next to deleted blocks, so a pull request that only removes code is reviewed."""
+    return sorted(set(changed.added_lines) | set(changed.deletion_anchors))
+
+
 def plan_groups(state: ReviewState, max_groups: int) -> tuple[list[FileGroup], list[str]]:
     """Group files, or slices of long files, for the parallel agents; also describe what does not fit."""
     contents = state.get("head_contents", {})
-    files = [f for f in state.get("changed_files", []) if f.reviewable and f.path in contents and f.added_lines]
+    files = [f for f in state.get("changed_files", []) if f.reviewable and f.path in contents and review_lines(f)]
     files.sort(key=lambda f: (-_file_risk(f.path, state), f.path))
     groups: list[FileGroup] = []
     current: list[str] = []
     size = 0
     for f in files:
-        slices = slice_changed_lines(contents[f.path], f.added_lines)
+        slices = slice_changed_lines(contents[f.path], review_lines(f))
         cost = min(len(contents[f.path]), GROUP_CHAR_BUDGET)
         if current and (len(slices) > 1 or len(current) >= MAX_FILES_PER_GROUP or size + cost > GROUP_CHAR_BUDGET):
             groups.append(FileGroup(group_id=f"g{len(groups) + 1}", paths=current))
@@ -161,7 +171,9 @@ def route_security(state: ReviewState) -> list[Send] | str:
                     "language": changed.language.value if changed.language else "text",
                     "content": contents[path],
                     "added_lines": changed.added_lines,
-                    "focus_lines": group.focus.get(path, changed.added_lines),
+                    "anchor_lines": review_lines(changed),
+                    "focus_lines": group.focus.get(path, review_lines(changed)),
+                    "removed": sorted(parse_patch(changed.patch).removed_text.items())[:MAX_REMOVED_LINES_SHOWN],
                     "symbols": [s.model_dump() for s in state.get("changed_symbols", []) if s.path == path],
                 }
             )
@@ -195,7 +207,7 @@ def convert_finding(
     total_lines = line_count(file["content"])
     if raw.line > total_lines:
         return None, f"line {raw.line} beyond end of {raw.path}"
-    changed = set(file["added_lines"])
+    changed = set(file["added_lines"]) | set(file.get("anchor_lines") or [])
     line = raw.line
     if line not in changed:
         nearest = min(changed, key=lambda c: abs(c - line), default=None)
@@ -258,11 +270,19 @@ def convert_finding(
 
 def file_view(file: dict[str, Any]) -> str:
     """Heading and numbered source of one file (or of the slice of it this task covers)."""
-    focus = sorted(set(file.get("focus_lines") or file["added_lines"]))
+    reviewed = set(file.get("anchor_lines") or file["added_lines"])
+    focus = sorted(set(file.get("focus_lines") or reviewed))
     heading = f"### {file['path']} ({file['language']})"
-    if focus and len(focus) < len(set(file["added_lines"])):
+    if focus and len(focus) < len(reviewed):
         heading += f" [slice: changed lines {focus[0]}-{focus[-1]}; the other changed lines are reviewed separately]"
     body = numbered(file["content"], focus=set(focus), context=RENDER_CONTEXT, max_lines=RENDER_MAX_LINES)
+    removed = file.get("removed") or []
+    if removed:
+        lines = "\n".join(f"-{number:>5}: {text}" for number, text in removed)
+        body += (
+            "\nRemoved by this pull request (old line numbers, not part of the new version; `>` above also marks "
+            f"the lines around each removal, report findings about a removal there):\n{lines}"
+        )
     return f"{heading}\n{body}"
 
 

@@ -45,6 +45,10 @@ class PatchLines:
     added_text: dict[int, str] = field(default_factory=dict)
     # (first, last) head-side line range of each hunk: GitHub rejects multi-line comments across hunks
     hunks: list[tuple[int, int]] = field(default_factory=list)
+    # Head lines on either side of each deleted block: where a deletion (e.g. a removed check) is reviewed
+    deletion_anchors: list[int] = field(default_factory=list)
+    # base line -> text of removed lines, shown to the security agent next to the new version
+    removed_text: dict[int, str] = field(default_factory=dict)
 
     def hunk_of(self, line: int) -> int | None:
         return next((i for i, (first, last) in enumerate(self.hunks) if first <= line <= last), None)
@@ -80,6 +84,10 @@ def parse_patch(patch: str | None) -> PatchLines:
             head_line += 1
         elif raw.startswith("-"):
             result.removed.append(base_line)
+            result.removed_text[base_line] = raw[1 : MAX_ADDED_TEXT + 1]
+            for anchor in (head_line - 1, head_line):
+                if anchor >= 1 and anchor not in result.deletion_anchors:
+                    result.deletion_anchors.append(anchor)
             base_line += 1
         else:
             base_line += 1
@@ -112,6 +120,7 @@ def build_changed_file(raw: dict, config: RepoConfig) -> tuple[ChangedFile, Patc
         deletions=int(raw.get("deletions", 0)),
         added_lines=lines.added,
         removed_lines=lines.removed,
+        deletion_anchors=sorted(lines.deletion_anchors),
         patch=patch,
         skipped_reason=_skip_reason(path, patch, language, raw, config),
     )

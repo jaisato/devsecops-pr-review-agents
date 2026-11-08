@@ -147,6 +147,8 @@ class ChangedFile(BaseModel):
     deletions: int = 0
     added_lines: list[int] = Field(default_factory=list)
     removed_lines: list[int] = Field(default_factory=list)
+    # Head lines next to deleted blocks: a pull request that only removes code (a check, a guard) is reviewed there
+    deletion_anchors: list[int] = Field(default_factory=list)
     patch: str | None = None
     skipped_reason: str | None = None
 
