@@ -1,4 +1,4 @@
-"""Postgres-backed regression tests: dismissals keep the finding's details."""
+"""Postgres-backed regression tests: dismissals keep the finding's details, the kill switch is read live."""
 
 from __future__ import annotations
 
@@ -8,10 +8,12 @@ from typing import Any
 import pytest
 
 from prreview.github.fake import FakeGitHub, FakeGitHubFactory
-from prreview.llm.client import LLMClient
+from prreview.llm.client import LLMClient, ScriptedLLM
+from prreview.persistence import repository as repo
+from prreview.persistence.recorder import DbRecorder
 from prreview.queue.inline import InlineControl, InlineEnqueuer
 from prreview.queue.resources import Resources, close_resources, create_resources
-from tests.scenarios import sqli_github, sqli_llm, sqli_sandbox
+from tests.scenarios import quiet_llm, sqli_github, sqli_llm, sqli_sandbox
 
 pytestmark = pytest.mark.integration
 
@@ -38,6 +40,8 @@ async def stack(migrated_settings) -> AsyncIterator[Callable[[FakeGitHub, Callab
         yield make
     finally:
         for res in created:
+            async with res.sessions.begin() as session:
+                await repo.put_setting(session, "kill_switch", {"enabled": False})
             await close_resources(res)
 
 
@@ -77,3 +81,34 @@ async def test_dismiss_records_what_was_dismissed(stack):
     assert stored["by"] == "maintainer" and stored["pr"] == 7
     unknown = await dismiss("abcdef0123456789abcd")
     assert "title" not in unknown
+
+
+async def test_db_recorder_reads_the_kill_switch_at_call_time(stack):
+    res, _, _ = await stack(sqli_github(name="switch", repo_id=4302), sqli_llm)
+    recorder = DbRecorder(res.sessions)
+    assert not await recorder.kill_switch_enabled()
+    async with res.sessions.begin() as session:
+        await repo.put_setting(session, "kill_switch", {"enabled": True})
+    assert await recorder.kill_switch_enabled()
+
+
+async def test_kill_switch_stops_a_review_that_is_already_running(stack):
+    holder: list[Resources] = []
+
+    class OperatorStopsDuringTriage(ScriptedLLM):
+        async def structured(self, **kwargs: Any) -> Any:
+            if kwargs["task"] == "diff_triage":
+                async with holder[0].sessions.begin() as session:
+                    await repo.put_setting(session, "kill_switch", {"enabled": True})
+            return await super().structured(**kwargs)
+
+    gh = sqli_github(name="inflight", repo_id=4303)
+    res, enqueuer, _ = await stack(gh, lambda: OperatorStopsDuringTriage(quiet_llm().responses))
+    holder.append(res)
+    result = await _review(enqueuer, 33, 4303, "inflight")
+
+    assert result["status"] == "skipped" and gh.reviews == []
+    assert gh.check_runs[result["check_run_id"]]["conclusion"] == "cancelled"
+    async with res.sessions() as session:
+        run = await repo.get_run(session, result["run_id"])
+        assert run is not None and run.status == "skipped"

@@ -32,6 +32,10 @@ class ReviewRecorder(Protocol):
 
     async def is_paused(self, repo_id: int) -> bool: ...
 
+    async def kill_switch_enabled(self) -> bool:
+        """The operator's global kill switch, read at call time (it can change while a review runs)."""
+        ...
+
 
 @dataclass
 class MemoryRecorder:
@@ -39,6 +43,7 @@ class MemoryRecorder:
     stored_findings: dict[str, list[Finding]] = field(default_factory=dict)
     events: list[tuple[str, dict[str, Any], str | None, str]] = field(default_factory=list)
     paused_repos: set[int] = field(default_factory=set)
+    kill_switch: bool = False
 
     async def run_started(self, run_id: str, pr: PullRequestRef, thread_id: str) -> None:
         self.runs[run_id] = {"pr": pr, "thread_id": thread_id, "status": "running"}
@@ -56,6 +61,9 @@ class MemoryRecorder:
 
     async def is_paused(self, repo_id: int) -> bool:
         return repo_id in self.paused_repos
+
+    async def kill_switch_enabled(self) -> bool:
+        return self.kill_switch
 
 
 @dataclass

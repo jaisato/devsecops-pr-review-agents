@@ -20,7 +20,7 @@ from prreview.domain.models import (
 )
 from prreview.domain.owasp import normalize_cwe, owasp_for_cwes
 from prreview.graph.context import ReviewContext
-from prreview.graph.nodes._common import usage_entry
+from prreview.graph.nodes._common import kill_switch_active, usage_entry
 from prreview.graph.nodes.evidence_gate import same_location
 from prreview.graph.state import FileGroup, ReviewState, SecurityTask
 from prreview.guardrails.redact import redact_text
@@ -125,6 +125,9 @@ async def _suppressed(runtime: Runtime[ReviewContext], repo_id: int) -> list[str
 
 
 async def plan_security(state: ReviewState, runtime: Runtime[ReviewContext]) -> dict[str, Any]:
+    if await kill_switch_active(runtime.context):
+        # The run can no longer publish: skip the agents, the tests and the approval request.
+        return {"security_groups": [], "scratchpad": {"kill_switch": True}}
     if state.get("mode") == "sast_only" or not (state.get("config") or RepoConfig()).agents.security:
         return {"security_groups": []}
     max_groups = runtime.context.settings.max_security_groups

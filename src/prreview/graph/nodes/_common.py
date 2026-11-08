@@ -41,6 +41,11 @@ def ctx_of(runtime: Runtime[ReviewContext]) -> ReviewContext:
     return runtime.context
 
 
+async def kill_switch_active(ctx: ReviewContext) -> bool:
+    """Environment switch, or the operator's database switch read now (not the copy taken at job start)."""
+    return ctx.settings.kill_switch or await ctx.recorder.kill_switch_enabled()
+
+
 class DeadlineLLM:
     """LLM client that gives up at ``deadline`` (event-loop time) with ``LLMUnavailableError``.
 

@@ -48,3 +48,7 @@ class DbRecorder:
     async def is_paused(self, repo_id: int) -> bool:
         async with self.sessions() as session:
             return await repo.is_repo_paused(session, repo_id)
+
+    async def kill_switch_enabled(self) -> bool:
+        async with self.sessions() as session:
+            return bool((await repo.get_setting(session, "kill_switch")).get("enabled", False))

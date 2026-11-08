@@ -72,6 +72,8 @@ def route_tests(state: ReviewState) -> str:
     config = state.get("config")
     if state.get("mode") != "full" or (config is not None and not config.agents.tests):
         return "evidence_gate"
+    if state.get("scratchpad", {}).get("kill_switch"):
+        return "evidence_gate"
     if not any(s.change.value != "deleted" for s in state.get("changed_symbols", [])):
         return "evidence_gate"
     return "test_generator"

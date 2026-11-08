@@ -278,3 +278,38 @@ async def test_disabled_security_agent_sends_no_code_for_review(settings):
     assert result["status"] == "completed"
     assert any(f.tool == "bandit" for f in result["final_findings"]), "static analysis still runs"
     assert "agents.security: false" in gh.reviews[0]["body"]
+
+
+# --------------------------------------------------------------------------- ap1
+
+
+async def test_kill_switch_turned_on_while_awaiting_approval_stops_publication(settings):
+    gh, llm = sqli_github(), sqli_llm()
+    ctx, graph, recorder = _build(settings, gh, llm)
+    result = await run_review(graph, ctx, Tracing(settings), run_id="run-ap1a", pr=PR)
+    recorder.kill_switch = True  # operator: `prreview kill-switch on`; the job's settings copy is stale
+    final = await _approve(graph, ctx, settings, result, "run-ap1a")
+
+    assert final["status"] == "skipped" and gh.reviews == []
+    assert gh.check_runs[result["check_run_id"]]["conclusion"] == "cancelled"
+
+
+async def test_kill_switch_turned_on_mid_run_skips_agents_tests_and_approval(settings):
+    class SwitchedOnDuringTriage(ScriptedLLM):
+        async def structured(self, **kwargs: Any) -> Any:
+            if kwargs["task"] == "diff_triage":
+                recorder.kill_switch = True
+            return await super().structured(**kwargs)
+
+    recorder = MemoryRecorder()
+    gh = sqli_github()
+    llm = SwitchedOnDuringTriage(sqli_llm().responses)
+    sandbox = sqli_sandbox()
+    ctx, graph, _ = _build(settings, gh, llm, sandbox=sandbox, recorder=recorder)
+    result = await run_review(graph, ctx, Tracing(settings), run_id="run-ap1b", pr=PR)
+
+    assert result["status"] == "skipped" and not interrupt_id(result)
+    assert {c["task"] for c in llm.calls} == {"diff_triage"}
+    assert sandbox.test_calls == [] and gh.reviews == []
+    check = gh.check_runs[result["check_run_id"]]
+    assert check["conclusion"] == "cancelled" and "actions" not in check

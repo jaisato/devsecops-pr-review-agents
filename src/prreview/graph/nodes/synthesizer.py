@@ -10,7 +10,7 @@ from prreview import __version__
 from prreview.domain.models import CheckConclusion, Finding, ReviewEvent, Severity
 from prreview.github.render import AI_DISCLOSURE, annotation, inline_comment, render_template, review_body
 from prreview.graph.context import ReviewContext
-from prreview.graph.nodes._common import usage_entry
+from prreview.graph.nodes._common import kill_switch_active, usage_entry
 from prreview.graph.state import PublishResult, ReviewDecision, ReviewState
 from prreview.guardrails.injection import redact_reflections, secret_literals
 from prreview.guardrails.spotlight import new_nonce, preamble
@@ -104,7 +104,8 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
             )
         await ctx.recorder.run_updated(run_id, status="superseded")
         return {"status": "superseded"}
-    if settings.kill_switch or await ctx.recorder.is_paused(pr.repo_id):
+    stopped = state.get("scratchpad", {}).get("kill_switch") or await kill_switch_active(ctx)
+    if stopped or await ctx.recorder.is_paused(pr.repo_id):
         if check_run_id:
             await ctx.github.update_check_run(
                 pr.owner,
