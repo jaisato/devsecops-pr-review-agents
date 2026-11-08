@@ -76,7 +76,7 @@ _TRIPLE_QUOTED_ASSIGNMENT = re.compile(
 # +/- of a diff or the "> 12 | " of a numbered view: patches reach the traces, numbered views the prompts.
 _LINE_ASSIGNMENT = re.compile(
     r"(?m)^(?P<lead>(?:[> ] *\d+ \| |[-+])?[ \t]*(?:export[ \t]+)?)(?P<name>[\w./:-]{1,100})(?P<sep>[ \t]*[=:][ \t]*)"
-    r"(?![\"'`$({\[])(?P<value>[^\s#]{6,})"
+    r"(?!(?:[rRbBuUfF]{1,2})?[\"'`$({\[])(?P<value>[^\s#]{6,})"
 )
 # Unquoted name=value anywhere (keyword arguments, query strings); only used to collect literals.
 _INLINE_ASSIGNMENT = re.compile(r"(?<![\w.-])(?P<name>[\w.-]{1,100})\s*(?:=>|:=|[:=])\s*(?P<value>[^\s'\"`,;)\]}]{6,})")
@@ -85,7 +85,8 @@ _INLINE_ASSIGNMENT = re.compile(r"(?<![\w.-])(?P<name>[\w.-]{1,100})\s*(?:=>|:=|
 _QUERY_PARAMETER = re.compile(r"(?P<lead>[?&])(?P<name>[\w.-]{1,100})=(?P<value>[^&\s'\"`#]{6,})")
 
 _CODE_VALUE = re.compile(
-    r"[()\[\]{}<>]"  # calls, subscripts, literals
+    r"^[A-Za-z_][\w.]*[(\[<][^)\]>]*[)\]>]*$"  # one call, subscript or generic: nothing follows its closing bracket
+    r"|^[(\[{<]"  # literals and templates
     r"|^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+$"  # dotted paths: settings.SECRET_KEY, os.environ
     r"|^[A-Za-z_]+$"  # plain identifiers without digits: token_value
     r"|^(true|false|none|null|nil|undefined)$",
@@ -113,11 +114,12 @@ def iter_assignments(text: str, *, unquoted_anywhere: bool = False) -> Iterator[
         for match in quoted.finditer(text):
             value = match.group("dq") or match.group("sq") or match.group("bq") or ""
             yield Assignment(match.group("name"), value, quoted=True)
-    pattern = _INLINE_ASSIGNMENT if unquoted_anywhere else _LINE_ASSIGNMENT
-    for match in pattern.finditer(text):
-        value = match.group("value")
-        if not _looks_like_code(value):
-            yield Assignment(match.group("name"), value, quoted=False)
+    # The line pattern keeps punctuation that ends a value for the inline one (a8f3(k2j9)...).
+    for pattern in (_LINE_ASSIGNMENT, _INLINE_ASSIGNMENT) if unquoted_anywhere else (_LINE_ASSIGNMENT,):
+        for match in pattern.finditer(text):
+            value = match.group("value")
+            if not _looks_like_code(value):
+                yield Assignment(match.group("name"), value, quoted=False)
 
 
 def _redact_private_keys(text: str) -> str:
@@ -148,7 +150,10 @@ def _redact_triple_quoted(match: re.Match[str]) -> str:
 
 def _redact_line(match: re.Match[str]) -> str:
     value = match.group("value")
-    if not SECRET_NAME.search(match.group("name")) or value.startswith("[REDACTED") or _looks_like_code(value):
+    name = match.group("name")
+    # NAME=value with no spaces is an .env or shell line, where a value that reads like an identifier is still a value.
+    env_style = match.group("sep") == "=" and name.isupper()
+    if not SECRET_NAME.search(name) or value.startswith("[REDACTED") or (_looks_like_code(value) and not env_style):
         return match.group(0)
     return f"{match.group('lead')}{match.group('name')}{match.group('sep')}[REDACTED]"
 

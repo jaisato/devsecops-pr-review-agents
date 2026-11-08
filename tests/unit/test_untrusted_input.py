@@ -397,6 +397,45 @@ def test_a_triple_quoted_string_does_not_hide_what_it_contains() -> None:
     assert redact_text(text) == 'CONFIG = """\npassword = "[REDACTED]"\n"""\nmessage = """kept as it is"""\n'
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "DB_PASSWORD=a8f3(k2j9)d0s7q1w4e5r6",
+        "+DB_PASSWORD=a8f3(k2j9)d0s7q1w4e5r6",
+        "password: a8f3(k2j9)d0s7q1w4e5r6",
+        "password: a8f3[k2j9]d0s7q1w4e5r6",
+        "password: a8f3<k2j9>d0s7q1w4e5r6",
+        "password: a8f3{k2j9}d0s7q1w4e5r6",
+    ],
+)
+def test_punctuation_does_not_make_a_data_file_value_code(line: str) -> None:
+    assert "d0s7q1w4e5r6" not in redact_text(line)
+    assert "a8f3(k2j9)d0s7q1w4e5r6" in secret_literals({".env": line}) or "(" not in line
+
+
+@pytest.mark.parametrize("line", ["DB_PASSWORD=mysecretpassword", "export DB_PASSWORD=mysecretpassword"])
+def test_env_file_values_are_literals_even_when_they_read_like_identifiers(line: str) -> None:
+    assert "mysecretpassword" not in redact_text(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "token: get_token(user)",
+        "token = get_token(user)",
+        'token = cache["token"]',
+        "token: List<string>",
+        "token = get_token(a, b)",
+        "token = wrap(get_token(user))",
+        "password: <your-password>",
+        "password: {{ vault_password }}",
+        'token = f"Bearer {get_token(user)}"',
+    ],
+)
+def test_expressions_and_templates_stay_readable(line: str) -> None:
+    assert redact_text(line) == line
+
+
 def test_secret_literals_stay_bounded_in_total_size() -> None:
     big = {f"big{i}.py": f'token = "Ab1+_{i}{"xY9" * 40_000}"' for i in range(3)}
     found = secret_literals({**big, "small.py": 'token = "Ab1+_small-value"'})
