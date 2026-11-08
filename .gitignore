@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Terraform
+infra/terraform/.terraform/
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/*.tfvars
+!infra/terraform/*.tfvars.example
+infra/terraform/.terraform.lock.hcl.bak
+crash.log
+
+# Eval and sandbox scratch
+evals/.cache/
+evals/datasets/external/
+redteam/.cache/
+.sandbox-work/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Timestamped benchmark runs (latest-* reports are versioned)
+evals/reports/*-[0-9]*T*Z.json
