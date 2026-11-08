@@ -16,7 +16,7 @@ from prreview.domain.models import (
     Severity,
     TestPurpose,
 )
-from prreview.graph.nodes.evidence_gate import apply_evidence_policy, critical_allowed, decide
+from prreview.graph.nodes.evidence_gate import apply_evidence_policy, critical_allowed, decide, merge_duplicates
 from prreview.graph.state import TestVerdict
 from prreview.repo_config import RepoConfig, RepoConfigError, parse_repo_config
 
@@ -96,6 +96,22 @@ def _f(**kw) -> Finding:
     )
     base.update(kw)
     return Finding(**base)
+
+
+def _sca(id: str, line: int, dependency: str) -> Finding:
+    location = Location(path="requirements.txt", start_line=line)
+    return _f(id=id, source=FindingSource.SCA, tool="osv", cwe=["CWE-1395"], location=location, snippet=dependency)
+
+
+def test_neighbouring_vulnerable_dependencies_are_kept_apart():
+    merged = merge_duplicates([_sca("a", 3, "django==3.2.0"), _sca("b", 4, "requests==2.0.0")])
+    assert sorted(f.snippet or "" for f in merged) == ["django==3.2.0", "requests==2.0.0"]
+
+
+def test_advisories_for_one_dependency_are_still_merged():
+    merged = merge_duplicates([_sca("a", 3, "django==3.2.0"), _sca("b", 3, "django==3.2.0")])
+    assert len(merged) == 1
+    assert merged[0].related_ids
 
 
 def test_llm_only_critical_is_downgraded_and_flagged():

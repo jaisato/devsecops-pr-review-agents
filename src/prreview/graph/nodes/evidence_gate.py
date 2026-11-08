@@ -162,6 +162,11 @@ def same_location(a: Finding, b: Finding, distance: int = MERGE_DISTANCE) -> boo
     return a_lo <= b.location.last_line and b.location.start_line <= a_hi and same_weakness(a, b)
 
 
+def same_dependency(a: Finding, b: Finding) -> bool:
+    """Neighbours in a manifest share a CWE but each needs its own upgrade, so only one package merges."""
+    return a.source is not FindingSource.SCA or b.source is not FindingSource.SCA or a.snippet == b.snippet
+
+
 def merge_duplicates(findings: list[Finding]) -> list[Finding]:
     """Merge findings for the same issue (explicit confirmation, or same file + CWE nearby)."""
     findings = sorted(findings, key=lambda f: (f.source is not FindingSource.LLM, -f.severity.rank, -f.confidence))
@@ -174,7 +179,7 @@ def merge_duplicates(findings: list[Finding]) -> list[Finding]:
         for other in findings:
             if other.id == finding.id or other.id in absorbed:
                 continue
-            if not same_location(finding, other):
+            if not same_location(finding, other) or not same_dependency(finding, other):
                 continue
             related = other.id in finding.related_ids or finding.id in other.related_ids
             if related or finding_key(other) == finding_key(finding):
