@@ -130,13 +130,22 @@ def _package_lock(content: str) -> set[Dependency]:
     return out
 
 
+# name@range, name@npm:range or, for an alias, alias@npm:real-name@range (OSV only knows the real name).
+_YARN_SELECTOR = re.compile(r"^@?[^@]+@npm:(?P<target>@?[^@]+)@|^(?P<name>@?[^@]+)(?:@|$)")
+
+
+def _yarn_package(selector: str) -> str:
+    match = _YARN_SELECTOR.match(selector)
+    return (match.group("target") or match.group("name")) if match else selector
+
+
 def _yarn_lock(content: str) -> set[Dependency]:
     out: set[Dependency] = set()
     current: list[str] = []
     for line in split_lines(content):
         if line and not line.startswith((" ", "#")) and line.rstrip().endswith(":"):
             specs = [s.strip().strip('"') for s in line.rstrip(":").split(",")]
-            current = [re.sub(r"@(npm:)?[^@]*$", "", s) for s in specs if s]
+            current = [_yarn_package(s) for s in specs if s]
         match = re.match(r'^\s+version:?\s+"?([^"\s]+)"?', line)
         if match and current:
             for pkg in set(current):
