@@ -300,6 +300,20 @@ def test_annotation_parsing_does_not_invent_secrets(code: str) -> None:
     assert secret_literals({"a.py": code}) == set()
 
 
+@pytest.mark.parametrize("quote", ['"', "'", "`"])
+def test_a_value_that_lost_its_closing_quote_is_redacted(quote: str) -> None:
+    assert redact_text(f"password = {quote}{LONG_SECRET}") == f"password = {quote}[REDACTED]{quote}"
+    cut_mid_file = f"password = {quote}{LONG_SECRET}\nnext_line = 1\n"
+    assert redact_text(cut_mid_file) == f"password = {quote}[REDACTED]{quote}\nnext_line = 1\n"
+
+
+def test_a_secret_cut_for_the_prompt_is_redacted_before_it_is_sent() -> None:
+    view = numbered(f'PRIVATE_KEY = "{LONG_SECRET}"\n', focus={1})
+    assert "more characters" in view
+    assert LONG_SECRET[:24] not in redact_text(view)
+    assert LONG_SECRET[:24] not in redact_text(f'PRIVATE_KEY = "{LONG_SECRET}"'[:300])
+
+
 def test_secret_literals_stay_bounded_in_total_size() -> None:
     big = {f"big{i}.py": f'token = "Ab1+_{i}{"xY9" * 40_000}"' for i in range(3)}
     found = secret_literals({**big, "small.py": 'token = "Ab1+_small-value"'})

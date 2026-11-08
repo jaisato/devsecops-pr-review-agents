@@ -37,7 +37,12 @@ _URL_CREDENTIALS = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}://[^
 _PEM_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
 _PEM_END = re.compile(r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
 
-_QUOTED_VALUE = r"(?:\"(?P<dq>[^\"\n]{6,})\"|'(?P<sq>[^'\n]{6,})'|`(?P<bq>[^`\n]{6,})`)"
+# The closing quote is optional at the end of a line: text cut to fit a prompt has lost it, and redaction runs after.
+_QUOTED_VALUE = (
+    r"(?:\"(?P<dq>[^\"\n]{6,})(?:\"|(?=\n|\Z))"
+    r"|'(?P<sq>[^'\n]{6,})(?:'|(?=\n|\Z))"
+    r"|`(?P<bq>[^`\n]{6,})(?:`|(?=\n|\Z)))"
+)
 # name = "value" / name: 'value' / {"name": "value"} / headers['name'] = `value` / name := "value" / name => "value"
 _QUOTED_ASSIGNMENT = re.compile(
     r"(?<![\w.-])(?P<name>[\w.-]{1,100})(?P<sep>['\"]?\]?\s*(?:=>|:=|[:=])\s*)" + _QUOTED_VALUE
@@ -107,7 +112,7 @@ def _redact_quoted(match: re.Match[str]) -> str:
     value = match.group("dq") or match.group("sq") or match.group("bq") or ""
     if not SECRET_NAME.search(match.group("name")) or value.startswith("[REDACTED"):
         return match.group(0)
-    quote = match.group(0)[-1]
+    quote = '"' if match.group("dq") else "'" if match.group("sq") else "`"
     return f"{match.group('name')}{match.group('sep')}{quote}[REDACTED]{quote}"
 
 
