@@ -8,17 +8,16 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from functools import cache
 from typing import Any
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup
 
-from prreview.domain.models import Finding, GeneratedTest, Severity
+from prreview.domain.models import ChangedFile, Finding, GeneratedTest, Severity
 from prreview.domain.owasp import owasp_label
-from prreview.guardrails.redact import redact_text
-from prreview.guardrails.sanitize import fence, sanitize_inline, sanitize_markdown
-from prreview.guardrails.spotlight import make_invisible_visible
+from prreview.guardrails.sanitize import code_span, fence, html_text, sanitize_inline, sanitize_markdown
 
 SEVERITY_ICON = {
     Severity.CRITICAL: "🔴",
@@ -53,11 +52,17 @@ _URL_RE = re.compile(r"^https?://[^\s()<>\[\]`]+$")
 
 def inline_code(value: Any) -> Markup:
     """A code span that a value cannot break out of (fence longer than any backtick run inside)."""
-    text = " ".join(redact_text(make_invisible_visible(str(value or ""))).split())[:300]
-    longest = max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0)
-    ticks = "`" * (longest + 1)
-    pad = " " if text.startswith("`") or text.endswith("`") else ""
-    return Markup(f"{ticks}{pad}{text}{pad}{ticks}")  # noqa: S704  # nosec B704
+    return Markup(code_span(value))  # noqa: S704  # nosec B704
+
+
+def table_code(value: Any) -> Markup:
+    """A code span for a GFM table cell: cells are split on "|" even inside code spans, so it is escaped."""
+    return Markup(code_span(value, table=True))  # noqa: S704  # nosec B704
+
+
+def html_code(value: Any) -> Markup:
+    """Code inside raw HTML (e.g. ``<summary>``), where backticks are literal and markdown is not parsed."""
+    return Markup(f"<code>{html_text(value)}</code>")  # noqa: S704  # nosec B704
 
 
 def _trusted_url(value: Any) -> Markup:
@@ -80,6 +85,9 @@ def _env() -> Environment:
     env.filters["code"] = lambda v, lang="": Markup(fence(str(v or ""), lang))  # noqa: S704  # nosec B704
     env.filters["suggestion"] = lambda v: Markup(fence(str(v or ""), "suggestion"))  # noqa: S704  # nosec B704
     env.filters["icode"] = inline_code
+    env.filters["tcode"] = table_code
+    env.filters["hcode"] = html_code
+    env.filters["h"] = lambda v: Markup(html_text(v))  # noqa: S704  # nosec B704
     env.filters["url"] = _trusted_url
     env.filters["icon"] = lambda s: Markup(SEVERITY_ICON.get(Severity(s), ""))  # noqa: S704  # nosec B704
     env.filters["owasp"] = lambda cats: Markup(", ".join(sanitize_inline(owasp_label(c)) for c in cats))  # noqa: S704  # nosec B704
@@ -107,11 +115,43 @@ def lang_hint(path: str) -> str:
     return ""
 
 
-def inline_comment(finding: Finding) -> dict[str, Any]:
-    body = render_template("inline.md.j2", f=finding, lang=lang_hint(finding.location.path))
-    comment: dict[str, Any] = {"path": finding.location.path, "body": body[:60000], "side": "RIGHT"}
+_FENCE_LINE = re.compile(r"(`{3,}|~{3,})(.*)")
+
+
+def _cut_lines(text: str, limit: int) -> str:
+    """Shorten rendered markdown at a line boundary: every code span this module emits is single-line,
+    so a cut can only leave a fence open (closed again here), never reopen a construct."""
+    if len(text) <= limit:
+        return text
+    kept = text[: max(text.rfind("\n", 0, limit - 40), 0)]
+    open_fence = ""
+    for line in kept.split("\n"):
+        match = _FENCE_LINE.fullmatch(line)
+        if match is None:
+            continue
+        if not open_fence and not (match.group(1)[0] == "`" and "`" in match.group(2)):
+            open_fence = match.group(1)
+        elif (
+            open_fence
+            and match.group(1)[0] == open_fence[0]
+            and len(match.group(1)) >= len(open_fence)
+            and not match.group(2).strip()
+        ):
+            open_fence = ""
+    closing = f"\n{open_fence}" if open_fence else ""
+    return f"{kept}{closing}\n\n…(truncated)\n"
+
+
+def inline_comment(finding: Finding, *, multi_line: bool = True) -> dict[str, Any]:
+    """``multi_line=False`` anchors a ranged finding to its first line only: GitHub rejects the whole
+    review (422) when ``start_line`` and ``line`` belong to different hunks of the diff."""
     end = finding.location.end_line
-    if end and end > finding.location.start_line:
+    ranged = bool(end and end > finding.location.start_line)
+    if ranged and not multi_line:
+        finding = finding.model_copy(update={"suggestion": None})  # a ranged suggestion cannot apply to one line
+    body = render_template("inline.md.j2", f=finding, lang=lang_hint(finding.location.path))
+    comment: dict[str, Any] = {"path": finding.location.path, "body": _cut_lines(body, 60000), "side": "RIGHT"}
+    if ranged and multi_line:
         comment.update({"start_line": finding.location.start_line, "line": end, "start_side": "RIGHT"})
     else:
         comment["line"] = finding.location.start_line
@@ -124,9 +164,26 @@ def annotation(finding: Finding) -> dict[str, Any]:
         "start_line": finding.location.start_line,
         "end_line": finding.location.end_line or finding.location.start_line,
         "annotation_level": ANNOTATION_LEVEL[finding.severity],
-        "title": sanitize_inline(f"[{finding.severity.value}] {finding.title}", max_len=250),
-        "message": sanitize_markdown(finding.description, max_len=3000) or finding.title,
+        "title": f"[{finding.severity.value}] {sanitize_inline(finding.title, max_len=230)}",
+        "message": sanitize_markdown(finding.description, max_len=3000) or sanitize_inline(finding.title) or "-",
     }
+
+
+MAX_SKIPPED_LISTED = 30
+
+
+def skipped_files(changed: Iterable[ChangedFile], loaded: Iterable[str]) -> list[dict[str, str]]:
+    """Every changed file that was not fully analysed, with the reason, so that nothing is left out silently."""
+    loaded_paths = set(loaded)
+    entries: list[dict[str, str]] = []
+    for f in changed:
+        if f.skipped_reason:
+            entries.append({"path": f.path, "reason": f.skipped_reason})
+        elif f.reviewable and f.path not in loaded_paths:
+            entries.append(
+                {"path": f.path, "reason": "content not loaded (too large or not text); static analysis only"}
+            )
+    return entries
 
 
 def metadata_comment(meta: dict[str, Any]) -> str:
@@ -148,6 +205,7 @@ def review_body(
     trace_url: str | None,
     run_url: str,
     meta: dict[str, Any],
+    skipped: list[dict[str, str]] | None = None,
 ) -> str:
     body = render_template(
         "review.md.j2",
@@ -163,9 +221,11 @@ def review_body(
         run_url=run_url,
         disclosure=AI_DISCLOSURE,
         lang_hint=lang_hint,
+        skipped=skipped or [],
+        max_skipped=MAX_SKIPPED_LISTED,
     )
-    return f"{body}\n{metadata_comment(meta)}\n"[:65000]
+    return f"{_cut_lines(body, 64000)}\n{metadata_comment(meta)}\n"
 
 
 def check_output(*, title: str, summary_md: str, findings: list[Finding]) -> dict[str, Any]:
-    return {"title": sanitize_inline(title, max_len=250), "summary": summary_md[:65000]}
+    return {"title": sanitize_inline(title, max_len=250), "summary": _cut_lines(summary_md, 65000)}

@@ -12,7 +12,7 @@
 | | Severity | Finding | Location | Evidence |
 |---|---|---|---|---|
 {% for f in findings %}
-| {{ f.severity | icon }} | {{ f.severity.value }}{% if f.needs_verification %} (needs verification){% endif %} | {{ f.title }} | {{ (f.location.path ~ ':' ~ f.location.start_line) | icode }}{% if f.id not in inline_ids %} ¹{% endif %} | {{ f | evidence }} |
+| {{ f.severity | icon }} | {{ f.severity.value }}{% if f.needs_verification %} (needs verification){% endif %} | {{ f.title }} | {{ (f.location.path ~ ':' ~ f.location.start_line) | tcode }}{% if f.id not in inline_ids %} ¹{% endif %} | {{ f | evidence }} |
 {% endfor %}
 {% if findings | rejectattr("id", "in", inline_ids) | list %}
 
@@ -22,12 +22,24 @@
 
 No security findings on the changed lines. ✅
 {% endif %}
+{% if skipped %}
+
+### Files not analysed
+
+{% for s in skipped[:max_skipped] %}
+- {{ s.path | icode }}: {{ s.reason }}
+{% endfor %}
+{% if skipped | length > max_skipped %}
+- …and {{ skipped | length - max_skipped }} more
+{% endif %}
+{% endif %}
 {% if tests %}
 
 ### Generated tests (executed in an isolated gVisor sandbox)
 
 {% for t in tests %}
-<details><summary>{{ t.purpose.value }} · {{ t.path | icode }} · {{ test_status.get(t.id, "not run") }}</summary>
+{# raw HTML context: markdown escapes and code spans do not apply inside <summary> #}
+<details><summary>{{ t.purpose.value | h }} · {{ t.path | hcode }} · {{ test_status.get(t.id, "not run") | h }}</summary>
 
 {{ t.content | code(lang_hint(t.path)) }}
 
