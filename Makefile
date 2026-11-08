@@ -1,4 +1,4 @@
-.PHONY: install lint format typecheck test test-unit test-integration test-docker sandbox-images dev dev-env \
+.PHONY: coverage install lint format typecheck test test-unit test-integration test-docker sandbox-images dev dev-env \
 	dev-images dev-up dev-down dev-reset dev-logs dev-ps demo demo-approve demo-cases migrate eval eval-offline \
 	redteam audit-verify
 
@@ -34,6 +34,9 @@ test-docker: sandbox-images
 
 test:
 	uv run pytest -q --cov --cov-report=term-missing
+
+coverage:  ## the CI coverage gate: everything except the Docker suite, >= 90% (Postgres via testcontainers)
+	LANGGRAPH_STRICT_MSGPACK=true uv run pytest tests/unit tests/e2e tests/integration -m "not docker" -q --cov --cov-report=term:skip-covered --cov-fail-under=90
 
 sandbox-images:
 	docker build -t prreview/sandbox-tools:dev sandbox_images/tools

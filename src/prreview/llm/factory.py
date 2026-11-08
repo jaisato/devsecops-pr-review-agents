@@ -65,6 +65,8 @@ def make_chat_model(provider: LLMProvider, model: str, settings: Settings) -> Ba
             return ChatAnthropic(model_name=model, api_key=settings.anthropic_api_key, **common)
         case "fake":
             raise ProviderNotConfiguredError("the fake provider is wired through ScriptedLLM")
+        case "none":
+            raise ProviderNotConfiguredError("the LLM is disabled (PRREVIEW_LLM_PROVIDER=none)")
     raise ProviderNotConfiguredError(f"unknown provider {provider}")
 
 

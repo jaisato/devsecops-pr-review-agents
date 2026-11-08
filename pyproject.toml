@@ -136,7 +136,6 @@ filterwarnings = [
 [tool.coverage.run]
 source = ["src/prreview"]
 branch = true
-omit = ["src/prreview/sandbox/runner/*"]
 
 [tool.coverage.report]
 show_missing = true
