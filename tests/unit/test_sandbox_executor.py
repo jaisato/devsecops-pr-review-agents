@@ -265,3 +265,76 @@ def test_tools_with_nothing_to_scan_are_skipped_not_failed():
     bandit = (response.static or {})["bandit"]
     assert bandit == ToolOutput(skipped="no Python files to scan", stderr_tail="", duration_s=0.0)
     assert parse_tool_outputs({"bandit": bandit}) == ([], [])
+
+
+# --------------------------------------------------------------------------- runtime, rejection and cleanup paths
+def test_a_missing_gvisor_runtime_is_refused_unless_runc_is_explicitly_allowed():
+    docker = FakeDocker(FakeHelper({}))
+    docker.info = lambda: {"Runtimes": {"runc": {}}}  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="'runsc' is not available"):
+        _executor(docker)
+    assert _executor(docker, allow_runc=True).runtime == "runc"
+
+
+def test_archives_that_cannot_be_repacked_are_rejected_before_any_container_starts():
+    docker = FakeDocker(FakeHelper({}))
+    spec = StaticScanSpec(paths=["a.py"])
+    response = _executor(docker).run_job(
+        JobRequest(job_id="scan-0000000000002", installation_id=1, spec=spec), b"no tar"
+    )
+    assert response.status == "rejected" and response.error and docker.runs == []
+
+
+def test_an_unexpected_docker_error_fails_the_job_and_still_cleans_up():
+    helper = FakeHelper({})
+
+    def broken_put(path: str, data: bytes) -> bool:
+        raise OSError("disk I/O error")
+
+    helper.put_archive = broken_put  # type: ignore[method-assign]
+    docker = FakeDocker(helper)
+    spec = StaticScanSpec(paths=["a.py"])
+    request = JobRequest(job_id="scan-0000000000003", installation_id=1, spec=spec)
+    response = _executor(docker).run_job(request, make_tarball({"a.py": ""}))
+    assert (response.status, response.error) == ("error", "OSError")
+    assert helper.removed and docker.volume is not None and docker.volume.removed
+
+
+def test_janitor_removes_labelled_leftovers_and_ignores_failures():
+    class Leftover:
+        def __init__(self, fail: bool) -> None:
+            self.fail = fail
+
+        def remove(self, force: bool = False) -> None:
+            if self.fail:
+                raise RuntimeError("already gone")
+
+    docker = FakeDocker(FakeHelper({}))
+    docker.containers.list = lambda **_: [Leftover(False), Leftover(True)]
+    docker.volumes.list = lambda **_: [Leftover(False)]
+    assert _executor(docker).janitor() == 2
+
+
+# --------------------------------------------------------------------------- report formats
+JUNIT_ONE = (
+    b'<testsuite><testcase classname="tests.test_x" name="test" file="tests/test_x.py" time="0.01"/></testsuite>'
+)
+
+
+def test_per_file_junit_reports_are_collected_when_there_is_no_combined_report():
+    run = _run_tests(FakeDocker(FakeHelper({"junit-0.xml": JUNIT_ONE})))
+    assert run is not None and [c.outcome.value for c in run.cases] == ["passed"]
+
+
+def test_unparseable_reports_are_logged_not_trusted():
+    run = _run_tests(FakeDocker(FakeHelper({"jest.json": b"{not json", "coverage.json": b"[]"})))
+    assert run is not None and run.cases == [] and "[report parse error" in run.log_tail
+    assert run.changed_line_coverage is None
+
+
+def test_node_coverage_is_read_from_the_istanbul_report():
+    docker = FakeDocker(FakeHelper({"coverage-final.json": b"{not json"}))
+    spec = TestRunSpec(ecosystem="node", framework="vitest", test_files={"a.test.js": ""}, install=False)
+    request = JobRequest(job_id="test-0000000000002", installation_id=1, spec=spec)
+    run = _executor(docker, image_node="node:test").run_job(request, make_tarball({"a.js": ""})).tests
+    assert run is not None and run.changed_line_coverage is None and docker.runs[-1]["image"] == "node:test"
