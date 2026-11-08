@@ -1,0 +1,25 @@
+{% if deliveries %}
+<table>
+  <thead><tr><th>Delivered</th><th>Event</th><th>Pull request</th><th>Response from the app</th><th></th></tr></thead>
+  <tbody>
+  {% for d in deliveries %}
+    <tr>
+      <td>{{ d.delivered_at }}</td>
+      <td><code>{{ d.event }}{% if d.action %}.{{ d.action }}{% endif %}</code></td>
+      <td>{% if d.repo and d.number %}<a href="/{{ d.repo }}/pull/{{ d.number }}">{{ d.repo }}#{{ d.number }}</a>{% endif %}</td>
+      <td>
+        <span class="status {{ 'success' if d.ok else 'failure' }}">{{ d.status_code or "no response" }}</span>
+        {{ d.outcome }}
+      </td>
+      <td>
+        <form method="post" action="/ui/deliveries/{{ d.guid }}/redeliver">
+          <button type="submit" class="secondary">Redeliver</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No webhook deliveries yet.</p>
+{% endif %}

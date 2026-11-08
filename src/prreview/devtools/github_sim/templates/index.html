@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block content %}
+<section>
+  <h1>Pull requests</h1>
+  {% if pulls %}
+  <table>
+    <thead><tr><th>Pull request</th><th>Title</th><th>Head</th><th>Latest check run</th><th>Reviews</th></tr></thead>
+    <tbody>
+    {% for p in pulls %}
+      <tr>
+        <td><a href="/{{ p.repo }}/pull/{{ p.number }}">{{ p.repo }}#{{ p.number }}</a></td>
+        <td>{{ p.title }}</td>
+        <td><code>{{ p.head_sha|short }}</code></td>
+        <td>
+          {% if p.check_run %}
+          <span class="status {{ p.check_run.conclusion or p.check_run.status }}">{{ p.check_run.conclusion or p.check_run.status }}</span>
+          {{ p.check_run.title or "" }}
+          {% else %}<span class="muted">none yet</span>{% endif %}
+        </td>
+        <td>{{ p.reviews }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No pull requests yet. Open one from a case below, or run <code>make demo CASE=py-sqli-001</code>.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h1>Open a pull request from a case</h1>
+  <p class="muted">
+    Each case becomes the repository <code>{{ settings.owner }}/&lt;case&gt;</code>: the base files are the
+    <code>main</code> branch, the head files the pull request opened by <code>{{ settings.contributor }}</code>.
+    A signed <code>pull_request.opened</code> webhook is sent to <code>{{ settings.webhook_url }}</code>.
+  </p>
+  {% for source, cases in groups.items() %}
+  <h2>{{ source }} ({{ cases|length }})</h2>
+  <table>
+    <thead><tr><th>Case</th><th>Language</th><th>Kind</th><th>Title</th><th></th></tr></thead>
+    <tbody>
+    {% for case in cases %}
+      <tr>
+        <td><code>{{ case.id }}</code></td>
+        <td>{{ case.language }}</td>
+        <td>{{ case.summary }}</td>
+        <td>{{ case.title }}</td>
+        <td>
+          <form method="post" action="/ui/pulls">
+            <input type="hidden" name="case" value="{{ case.id }}">
+            <button type="submit">Open PR</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No cases found in {{ settings.datasets }}.</p>
+  {% endfor %}
+</section>
+
+<section>
+  <h1>Webhook deliveries</h1>
+  {% include "_deliveries.html" %}
+</section>
+{% endblock %}

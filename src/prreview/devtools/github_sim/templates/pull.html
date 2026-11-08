@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block title %}{{ full_name }}#{{ pr.number }}{% endblock %}
+{% block content %}
+<p><a href="/">&larr; all pull requests</a></p>
+<h1>{{ pr.title }} <span class="muted">{{ full_name }}#{{ pr.number }}</span></h1>
+<p class="meta">
+  <strong>{{ pr.user.login }}</strong> wants to merge <code>{{ pr.head.ref }}</code> into <code>{{ pr.base.ref }}</code>
+  &middot; head <code>{{ pr.head.sha|short }}</code> &middot; base <code>{{ pr.base.sha|short }}</code>
+  &middot; {{ state.commits|length }} commit(s)
+  {% if state.case %}&middot; case <code>{{ state.case }}</code>{% endif %}
+</p>
+{% if refresh %}<p class="notice">Waiting for the app: this page reloads every {{ refresh }} s (last update {{ now }}).</p>{% endif %}
+{% if pr.body %}<pre class="md">{{ pr.body }}</pre>{% endif %}
+
+<section class="panel">
+  <h2>Act as a user</h2>
+  <form method="post" action="/ui/pulls/{{ full_name }}/{{ pr.number }}/push" class="row">
+    <button type="submit">Push a new commit</button>
+    <span class="muted">as {{ pr.user.login }}: appends a line to CHANGELOG.md and sends <code>pull_request.synchronize</code></span>
+  </form>
+  <form method="post" action="/ui/pulls/{{ full_name }}/{{ pr.number }}/comments">
+    <label for="body">Comment as <strong>{{ settings.maintainer }}</strong> (admin on this repository)</label>
+    <textarea id="body" name="body" rows="2" required>/ai-review approve</textarea>
+    <div class="row">
+      <button type="submit">Comment</button>
+      <span class="muted">/ai-review approve | comment-only | downgrade | discard | dismiss &lt;fingerprint&gt; | stop | start | rerun | help</span>
+    </div>
+  </form>
+</section>
+
+<section>
+  <h2>Check runs</h2>
+  {% for c in state.check_runs %}
+  <article class="card" id="check-run-{{ c.id }}">
+    <h3>
+      <span class="status {{ c.conclusion or c.status }}">{{ c.conclusion or c.status }}</span>
+      {{ c.name }} &middot; {{ c.output.title or "" }}
+    </h3>
+    <p class="meta">
+      commit <code>{{ c.head_sha|short }}</code>{% if c.head_sha != pr.head.sha %} (outdated){% endif %}
+      &middot; started {{ c.started_at }}{% if c.completed_at %} &middot; completed {{ c.completed_at }}{% endif %}
+      {% set details = c.details_url|http_url %}
+      {% if details %}&middot; <a href="{{ details }}" rel="noopener noreferrer">run details on the dashboard</a>
+      {% elif c.details_url %}&middot; details URL: <code>{{ c.details_url }}</code>{% endif %}
+    </p>
+    {% if c.output.summary %}<pre class="md">{{ c.output.summary }}</pre>{% endif %}
+    {% if c.annotations %}
+    <table>
+      <thead><tr><th>Location</th><th>Level</th><th>Title</th><th>Message</th></tr></thead>
+      <tbody>
+      {% for a in c.annotations %}
+        <tr>
+          <td><code>{{ a.path }}:{{ a.start_line }}{% if a.end_line != a.start_line %}-{{ a.end_line }}{% endif %}</code></td>
+          <td>{{ a.annotation_level }}</td>
+          <td>{{ a.get("title") or "" }}</td>
+          <td><pre>{{ a.message }}</pre></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    <div class="row">
+      {% for action in c.actions %}
+      <form method="post" action="/ui/check-runs/{{ c.id }}/actions/{{ action.identifier|segment }}">
+        <button type="submit" title="{{ action.description }}">{{ action.label }}</button>
+      </form>
+      {% endfor %}
+      {% if c.actions %}<span class="muted">clicked as {{ settings.maintainer }}</span>{% endif %}
+      {% if c.status == "completed" %}
+      <form method="post" action="/ui/check-runs/{{ c.id }}/rerequest">
+        <button type="submit" class="secondary">Re-run</button>
+      </form>
+      {% endif %}
+    </div>
+  </article>
+  {% else %}
+  <p class="muted">No check run yet.</p>
+  {% endfor %}
+</section>
+
+<section>
+  <h2>Reviews</h2>
+  {% for r in state.reviews %}
+  <article class="card" id="review-{{ r.id }}">
+    <h3><span class="status {{ r.state|lower }}">{{ r.state }}</span> by {{ r.user.login }}</h3>
+    <p class="meta">
+      commit <code>{{ r.commit_id|short }}</code> &middot; {{ r.submitted_at }}
+      {% if r.dismissed %}&middot; dismissed: {{ r.dismissed }}{% endif %}
+    </p>
+    <pre class="md">{{ r.body }}</pre>
+    {% if r.comments %}
+    <h4>Inline comments ({{ r.comments|length }})</h4>
+    {% for comment in r.comments %}
+    <div class="inline-comment">
+      <code>{{ comment.path }}:{% if comment.get("start_line") %}{{ comment.get("start_line") }}-{% endif %}{{ comment.line }}</code>
+      <span class="muted">{{ comment.get("side") or "RIGHT" }}</span>
+      <pre class="md">{{ comment.body }}</pre>
+    </div>
+    {% endfor %}
+    {% endif %}
+  </article>
+  {% else %}
+  <p class="muted">No review yet.</p>
+  {% endfor %}
+</section>
+
+<section>
+  <h2>Conversation</h2>
+  {% for comment in state.comments %}
+  <article class="card" id="comment-{{ comment.id }}">
+    <p class="meta"><strong>{{ comment.user.login }}</strong>{% if comment.user.type == "Bot" %} <span class="badge">bot</span>{% endif %} &middot; {{ comment.created_at }}</p>
+    <pre class="md">{{ comment.body }}</pre>
+  </article>
+  {% else %}
+  <p class="muted">No comments.</p>
+  {% endfor %}
+</section>
+
+<section>
+  <h2>Files changed ({{ state.files|length }})</h2>
+  {% for f in state.files %}
+  <details>
+    <summary><code>{{ f.filename }}</code> {{ f.status }} <span class="add">+{{ f.additions }}</span> <span class="del">-{{ f.deletions }}</span></summary>
+    <pre class="diff">{{ f.patch }}</pre>
+  </details>
+  {% endfor %}
+</section>
+
+<section>
+  <h2>Webhook deliveries</h2>
+  {% with deliveries = state.deliveries %}{% include "_deliveries.html" %}{% endwith %}
+</section>
+{% endblock %}
