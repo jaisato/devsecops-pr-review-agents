@@ -65,6 +65,13 @@ _ANNOTATED_ASSIGNMENT = re.compile(
     r"(?<![\w.-])(?P<name>[\w.-]{1,100})"
     r"(?P<sep>\??:[ \t]*[\w.\[\]<>|&?][\w.\[\]<>|&? \t]{0,80}?=(?![=>])[ \t]*)" + _QUOTED_VALUE
 )
+# name = """value""" (also annotated, multi-line, or cut before its closing quotes). Only secret names match: consuming
+# any other triple-quoted string here would hide the assignments inside it from every pattern of this pass.
+_TRIPLE_QUOTED_ASSIGNMENT = re.compile(
+    r"(?<![\w.-])(?P<name>(?=[\w.-]{0,100}?(?i:" + SECRET_NAME.pattern + r"))[\w.-]{1,100})"
+    r"(?P<sep>(?:\??:[ \t]*[\w.\[\]<>|&?][\w.\[\]<>|&? \t]{0,80}?=(?![=>])|['\"]?\]?\s*[:=])[ \t]*)"
+    r"(?:[rRbBuU]{1,2})?(?P<quotes>\"\"\"|\'\'\')(?=(?s:.){6})(?P<value>(?s:.*?))(?:(?P=quotes)|\Z)"
+)
 # Unquoted NAME=value / name: value at the start of a line (.env files, shell, YAML, .npmrc), also behind the
 # +/- of a diff or the "> 12 | " of a numbered view: patches reach the traces, numbered views the prompts.
 _LINE_ASSIGNMENT = re.compile(
@@ -100,6 +107,8 @@ class Assignment:
 
 def iter_assignments(text: str, *, unquoted_anywhere: bool = False) -> Iterator[Assignment]:
     """Literal values assigned to any name (callers filter on the name); linear time."""
+    for match in _TRIPLE_QUOTED_ASSIGNMENT.finditer(text):
+        yield Assignment(match.group("name"), match.group("value"), quoted=True)
     for quoted in (_QUOTED_ASSIGNMENT, _ANNOTATED_ASSIGNMENT):
         for match in quoted.finditer(text):
             value = match.group("dq") or match.group("sq") or match.group("bq") or ""
@@ -132,6 +141,11 @@ def _redact_quoted(match: re.Match[str]) -> str:
     return f"{match.group('name')}{match.group('sep')}{quote}[REDACTED]{quote}"
 
 
+def _redact_triple_quoted(match: re.Match[str]) -> str:
+    quotes = match.group("quotes")
+    return f"{match.group('name')}{match.group('sep')}{quotes}[REDACTED]{quotes}"
+
+
 def _redact_line(match: re.Match[str]) -> str:
     value = match.group("value")
     if not SECRET_NAME.search(match.group("name")) or value.startswith("[REDACTED") or _looks_like_code(value):
@@ -154,6 +168,7 @@ _REDACTIONS: list[Callable[[str], str]] = [
     ],
     lambda text: _BEARER.sub(lambda m: f"{m.group(1)}[REDACTED:token]", text),
     lambda text: _URL_CREDENTIALS.sub(lambda m: f"{m.group(1)}[REDACTED]{m.group(3)}", text),
+    lambda text: _TRIPLE_QUOTED_ASSIGNMENT.sub(_redact_triple_quoted, text),
     lambda text: _QUOTED_ASSIGNMENT.sub(_redact_quoted, text),
     lambda text: _ANNOTATED_ASSIGNMENT.sub(_redact_quoted, text),
     lambda text: _LINE_ASSIGNMENT.sub(_redact_line, text),

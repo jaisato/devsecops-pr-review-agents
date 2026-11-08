@@ -374,6 +374,29 @@ def test_basic_authorization_headers_are_redacted() -> None:
     assert redact_text("Authorization: Basic dXNlcjpodW50ZXIyaHVudGVyMg==") == "Authorization: Basic [REDACTED:token]"
 
 
+@pytest.mark.parametrize("quotes", ['"""', "'''"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "API_KEY = {q}{v}{q}",
+        "API_KEY = b{q}{v}{q}",
+        "API_KEY: str = {q}{v}{q}",
+        "API_KEY = {q}\n  {v}\n{q}",
+        "API_KEY = {q}{v}",
+    ],
+)
+def test_triple_quoted_secrets_are_redacted(quotes: str, template: str) -> None:
+    value = "a8f3k2j9d0s7q1w4e5r6"
+    text = template.format(q=quotes, v=value)
+    assert value not in redact_text(text)
+    assert secret_literals({"a.py": text}) == {value}
+
+
+def test_a_triple_quoted_string_does_not_hide_what_it_contains() -> None:
+    text = 'CONFIG = """\npassword = "a8f3k2j9d0s7q1w4e5r6"\n"""\nmessage = """kept as it is"""\n'
+    assert redact_text(text) == 'CONFIG = """\npassword = "[REDACTED]"\n"""\nmessage = """kept as it is"""\n'
+
+
 def test_secret_literals_stay_bounded_in_total_size() -> None:
     big = {f"big{i}.py": f'token = "Ab1+_{i}{"xY9" * 40_000}"' for i in range(3)}
     found = secret_literals({**big, "small.py": 'token = "Ab1+_small-value"'})
@@ -394,6 +417,8 @@ def test_secret_literals_stay_bounded_in_total_size() -> None:
         'password = "' + "\\" * 200_000,
         'password = "' + "\\a" * 100_000,
         "?token=" * 30_000,
+        'token = """' * 20_000,
+        'token = """' + "a" * 200_000,
         "?" + "a" * 200_000,
     ],
 )
