@@ -12,6 +12,7 @@
 #   EGRESS_NETWORK        internal sandbox network (default: prreview-sandbox-egress)
 #   PROXY_URL             Squid egress proxy (default: http://172.30.0.2:3128)
 #   RUNNER_DIR            runner compose directory (default: /opt/prreview-runner)
+#   APP_PRIVATE_IP        app VM private IP (default: APP_PRIVATE_IP from $RUNNER_DIR/.env)
 set -euo pipefail
 
 TEST_IMAGE="${ISOLATION_TEST_IMAGE:-curlimages/curl:8.23.0}"
@@ -209,6 +210,25 @@ if [[ "$bpf" == "1" || "$bpf" == "2" ]]; then
   pass "unprivileged BPF is disabled (kernel.unprivileged_bpf_disabled=$bpf)"
 else
   fail "unprivileged BPF is not disabled (kernel.unprivileged_bpf_disabled=$bpf)"
+fi
+
+# --- 11. The app VM drops connections opened from this VM ------------------------------------------
+app_ip="${APP_PRIVATE_IP:-}"
+if [[ -z "$app_ip" && -r "$RUNNER_DIR/.env" ]]; then
+  app_ip="$(sed -n 's/^APP_PRIVATE_IP=//p' "$RUNNER_DIR/.env" | head -n 1)"
+fi
+if [[ -z "$app_ip" ]]; then
+  info "APP_PRIVATE_IP unknown: skipped the check that the app VM drops connections from this VM"
+else
+  for port in 22 8000; do # SSH on the host (INPUT), Coolify through Docker (DOCKER-USER)
+    status=0
+    timeout 5 bash -c "exec 3<>/dev/tcp/$app_ip/$port" 2>/dev/null || status=$?
+    case "$status" in
+      124) pass "the app VM drops connections from this VM ($app_ip:$port)" ;;
+      0) fail "the app VM accepted a connection from this VM on $app_ip:$port (prreview-app-firewall missing?)" ;;
+      *) fail "the app VM answered a connection from this VM on $app_ip:$port instead of dropping it" ;;
+    esac
+  done
 fi
 
 echo "== $failures check(s) failed"

@@ -72,6 +72,7 @@ locals {
     ssh_public_key       = trimspace(var.ssh_public_key)
     private_network_cidr = var.network_cidr
     app_private_ip       = var.app_private_ip
+    runner_private_ip    = var.runner_private_ip
     docker_address_pool  = local.app_docker_address_pool
     install_coolify      = var.install_coolify
     beszel_agent_image   = var.beszel_agent_image
@@ -137,8 +138,9 @@ resource "hcloud_ssh_key" "admin" {
 }
 
 # Public ingress for the app VM: only 80/443 (Traefik) and SSH from the admin networks. Docker
-# bypasses host firewalls, so this Hetzner firewall is the perimeter: Coolify's 8000/6001/6002 and
-# Traefik's 8080 stay closed.
+# bypasses ufw, so this Hetzner firewall is the perimeter towards the internet: Coolify's
+# 8000/6001/6002 and Traefik's 8080 are not reachable from it. It does not filter the private
+# network; the app VM drops connections opened by the runner on the host (prreview-app-firewall).
 resource "hcloud_firewall" "app" {
   name   = "${var.name_prefix}-app"
   labels = merge(local.labels, { role = "app" })

@@ -44,7 +44,14 @@ sudo docker info --format '{{.ServerVersion}} {{json .Runtimes}}'
 ```
 
 App VM only: `sudo docker ps --format '{{.Names}}' | grep coolify` lists `coolify`, `coolify-db`,
-`coolify-redis`, `coolify-realtime` and `coolify-proxy`.
+`coolify-redis`, `coolify-realtime` and `coolify-proxy`, and the runner may not open connections to
+it (the Hetzner firewall does not filter the private network):
+
+```bash
+systemctl is-active prreview-app-firewall          # active
+sudo iptables -S INPUT | grep 10.0.1.3             # -A INPUT -s 10.0.1.3/32 -m conntrack --ctstate NEW -j DROP
+sudo iptables -S DOCKER-USER | grep 10.0.1.3       # same rule for container ports (Coolify 8000/6001/6002)
+```
 
 Runner VM only:
 
@@ -66,7 +73,8 @@ sed "s/^PRREVIEW_SANDBOX_SHARED_SECRET=.*/PRREVIEW_SANDBOX_SHARED_SECRET=$SECRET
 ssh ops@<runner_ip> 'sudo systemctl start prreview-runner && sudo prreview-verify-runner-isolation'
 ```
 
-All isolation checks must print `PASS`. Pin sandbox image tags in `runner.env` for production.
+All isolation checks must print `PASS` (one of them confirms that the app VM drops connections
+from the runner). Pin sandbox image tags in `runner.env` for production.
 With private GHCR packages, log in on the runner first ([GHCR access](#ghcr-access)); otherwise
 `prreview-runner-preflight` stops with "cannot pull".
 
