@@ -17,6 +17,7 @@ from prreview.logging import get_logger
 from prreview.persistence import repository as repo
 from prreview.persistence.audit import append_audit
 from prreview.persistence.models import ReviewRun
+from prreview.queue.admission import record_repository
 from prreview.queue.resources import Resources
 
 log = get_logger(__name__)
@@ -263,6 +264,16 @@ async def handle_command(
             )
     elif command.name in ("stop", "start"):
         async with res.sessions.begin() as session:
+            # Before the first review there is no row to update, and the pause would be lost.
+            await record_repository(
+                session,
+                res.settings,
+                installation_id=installation_id,
+                account_login=owner,
+                repo_id=repo_id,
+                repo_full_name=f"{owner}/{repo_name}",
+                private=private,
+            )
             await repo.set_repo_paused(session, repo_id, command.name == "stop")
             await append_audit(
                 session,

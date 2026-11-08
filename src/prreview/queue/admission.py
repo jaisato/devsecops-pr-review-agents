@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from prreview.config import Settings
 from prreview.persistence import repository as repo
 from prreview.persistence.audit import append_audit
+from prreview.persistence.models import Installation
 
 QUOTA_LOCK_NAMESPACE = 0x5155  # "QU"
 
@@ -22,6 +23,37 @@ class Admission:
     admitted: bool
     reason: str
     run_id: str | None = None
+
+
+async def ensure_installation(
+    session: AsyncSession, settings: Settings, installation_id: int, account_login: str
+) -> Installation:
+    installation = await repo.get_installation(session, installation_id)
+    if installation is not None:
+        return installation
+    return await repo.upsert_installation(
+        session,
+        installation_id,
+        account_login or "unknown",
+        "User",
+        allowlisted=account_login.lower() in settings.bootstrap_allowlist,
+        daily_quota=settings.default_daily_quota,
+    )
+
+
+async def record_repository(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    installation_id: int,
+    account_login: str,
+    repo_id: int,
+    repo_full_name: str,
+    private: bool,
+) -> None:
+    """Make sure a repository has a row: they are otherwise created when the first review is admitted."""
+    await ensure_installation(session, settings, installation_id, account_login)
+    await repo.ensure_repository(session, repo_id, installation_id, repo_full_name, private)
 
 
 async def admit_review(
@@ -45,16 +77,7 @@ async def admit_review(
         text("SELECT pg_advisory_xact_lock(:ns, :key)"),
         {"ns": QUOTA_LOCK_NAMESPACE, "key": installation_id % 2_147_483_647},
     )
-    installation = await repo.get_installation(session, installation_id)
-    if installation is None:
-        installation = await repo.upsert_installation(
-            session,
-            installation_id,
-            account_login or "unknown",
-            "User",
-            allowlisted=account_login.lower() in settings.bootstrap_allowlist,
-            daily_quota=settings.default_daily_quota,
-        )
+    installation = await ensure_installation(session, settings, installation_id, account_login)
     if installation.suspended or installation.deleted_at is not None:
         return Admission(False, "installation suspended")
     if not installation.allowlisted:

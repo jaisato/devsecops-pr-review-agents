@@ -186,6 +186,21 @@ async def test_slash_commands_pause_and_dismiss(stack):
     assert any("suppressed" in c["body"] for c in gh.comments)
 
 
+async def test_stop_before_the_first_review_pauses_the_repository(stack):
+    _gh, res, _enqueuer, control, client = stack
+    payload = {
+        "action": "created",
+        "installation": {"id": 77},
+        "repository": {"id": 4242, "name": "shop", "owner": {"login": "acme"}},
+        "issue": {"number": 1, "pull_request": {"url": "x"}},
+        "comment": {"body": "/ai-review stop", "user": {"login": "maintainer", "type": "User"}},
+    }
+    await _post(client, "issue_comment", payload)
+    assert control.outcomes[-1] == "stop"
+    async with res.sessions() as session:
+        assert await repo.is_repo_paused(session, 4242)
+
+
 async def test_failed_dispatch_releases_the_delivery_for_redelivery(stack):
     gh, res, enqueuer, control, client = stack
     payload = gh.webhook_payload("acme", "shop", 7, installation_id=11)

@@ -375,6 +375,10 @@ def test_github_app_clients_need_credentials_and_cache_installation_gateways(set
 
 
 # ---------------------------------------------------------------- control handlers
+async def _record_nothing(*_args: Any, **_kwargs: Any) -> None:
+    return None
+
+
 @pytest.fixture
 def control_res(settings, monkeypatch) -> Any:
     gh = FakeGitHub()
@@ -398,6 +402,7 @@ def control_res(settings, monkeypatch) -> Any:
 
     monkeypatch.setattr(handlers, "append_audit", append_audit)
     monkeypatch.setattr(repo, "set_repo_paused", set_repo_paused)
+    monkeypatch.setattr(handlers, "record_repository", _record_nothing)
     monkeypatch.setattr(repo, "awaiting_run", awaiting_run)
     monkeypatch.setattr(repo, "run_by_check_run", run_by_check_run)
     res = SimpleNamespace(settings=settings, sessions=FakeSessions(), github=FakeGitHubFactory(gh))
