@@ -13,11 +13,14 @@ that run; stale or replayed answers are rejected before resuming. Before publish
 blocking review that raced with a new push is dismissed.
 
 GitHub keeps a "changes requested" review blocking until it is dismissed, whatever is reviewed afterwards. A published
-review of the current head that does not request changes therefore dismisses this app's earlier blocking reviews of
-the pull request (`review_dismissed` in the audit log). A review whose results may be partial leaves them in place
-and says so: non-fatal errors, coverage gaps, suspected prompt injection, or static analysis only because the LLM
-budget ran out. Reviews by people or by other apps are never touched.
+review of the current head therefore dismisses this app's earlier blocking reviews of the pull request
+(`review_dismissed` in the audit log), but only when it reports no finding at all and its results are complete.
+Any finding keeps them, whatever its severity: what backed the earlier review may still be there in a weaker form.
+Results are not complete after non-fatal errors, coverage gaps, suspected prompt injection, a generated test that
+could not be run to a conclusion, or static analysis only because the LLM budget ran out. In those cases the earlier
+reviews stay, the new review says why, and a maintainer can dismiss them. Reviews by people or by other apps are
+never touched.
 
 ## Consequences
 Critical verdicts are never published automatically; the bot never approves pull requests. It withdraws only its own
-change requests, and only on the strength of a complete review of the current head.
+change requests, and only on the strength of a complete review of the current head that found nothing.

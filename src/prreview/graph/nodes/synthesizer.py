@@ -34,6 +34,8 @@ ANNOTATION_BATCH = 50
 MAX_GAPS_LISTED = 5
 # The state GitHub gives a REQUEST_CHANGES review: it blocks merging until it is dismissed.
 BLOCKING_REVIEW_STATE = "CHANGES_REQUESTED"
+# Verdicts of a generated test that say something about the code; the others only say the test could not tell.
+CONCLUSIVE_VERDICTS = frozenset({"passed", "product_bug"})
 # Withdrawing earlier reviews is optional: its GitHub calls must leave the node the time it needs to publish the
 # review and close the Check Run. One limit for the listing, one for all the dismissals together.
 WITHDRAWAL_LISTING_TIMEOUT_S = 20.0
@@ -120,16 +122,36 @@ def _apply_approval(state: ReviewState, findings: list[Finding]) -> tuple[list[F
 
 
 def results_may_be_partial(state: ReviewState, settings: Settings) -> bool:
-    """Whether this review may have missed something: the cases in which it says so in its own notes."""
+    """Whether this review may have missed something: it ran with errors or gaps, or its own tests told it nothing."""
     scratch = state.get("scratchpad", {})
+    verdicts = state.get("test_verdicts", {})
+    # A failed installation or a timeout is not an error of the run: it only shows in the verdict of each test.
+    unverified = any(
+        (verdict := verdicts.get(test.id)) is None or verdict.verdict not in CONCLUSIVE_VERDICTS
+        for test in state.get("generated_tests", [])
+    )
     return bool(
         state.get("errors")
+        or unverified
         or scratch.get("coverage_gaps")
         or scratch.get("injection_suspected")
         or scratch.get("prompt_injection_detected")
         # The budget ran out. With the LLM disabled by configuration, static analysis is the whole review.
         or (state.get("mode") == "sast_only" and settings.llm_provider != "none")
     )
+
+
+def withdrawal_obstacle(state: ReviewState, settings: Settings, findings: list[Finding]) -> str | None:
+    """Why this review cannot stand in for an earlier one that requests changes; None when it can.
+
+    Any finding counts, whatever its severity: what backed the earlier review may still be there in a weaker form,
+    because a finding that lost its evidence is published with a lower severity instead of being dropped.
+    """
+    if findings:
+        return "this review still reports findings"
+    if results_may_be_partial(state, settings):
+        return "the results of this run may be partial"
+    return None
 
 
 async def _blocking_reviews_by_this_app(ctx: ReviewContext, pr: PullRequestRef) -> list[int]:
@@ -240,7 +262,7 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
         if base_results.get(t.id) == "passed":
             label += " · passes on base"
         test_status[t.id] = label
-    shown_tests = [t for t in tests if verdicts.get(t.id) and verdicts[t.id].verdict in ("passed", "product_bug")][:3]
+    shown_tests = [t for t in tests if verdicts.get(t.id) and verdicts[t.id].verdict in CONCLUSIVE_VERDICTS][:3]
 
     summary, highlights, usage = _deterministic_summary(findings, intent), [], []
     if state.get("mode") == "full" and findings:
@@ -308,13 +330,13 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
         more = f"; and {len(gaps) - MAX_GAPS_LISTED} more" if len(gaps) > MAX_GAPS_LISTED else ""
         notes.append(f"Partial coverage, not shown to the AI security agent: {listed}{more}.")
     # GitHub keeps a "changes requested" review blocking until it is dismissed, whatever is reviewed later. A review
-    # that no longer requests changes withdraws this app's earlier ones, unless it may have missed their findings.
+    # that no longer requests changes withdraws this app's earlier ones, unless their findings may still be there.
     obsolete = [] if event is ReviewEvent.REQUEST_CHANGES else await _blocking_reviews_by_this_app(ctx, pr)
-    withdraws = not results_may_be_partial(state, settings)
-    if obsolete and not withdraws:
+    obstacle = withdrawal_obstacle(state, settings, findings)
+    if obsolete and obstacle:
         notes.append(
-            "An earlier review by this app still requests changes. It was left in place because the results of this "
-            "run may be partial; a maintainer can dismiss it once its findings are resolved."
+            f"An earlier review by this app still requests changes. It was left in place because {obstacle}; "
+            "a maintainer can dismiss it once its findings are resolved."
         )
     trace_url = ctx.langfuse_trace_url if (not pr.private and settings.langfuse_public_traces) else None
     run_url = f"{settings.public_base_url.rstrip('/')}/runs/{run_id}"
@@ -399,7 +421,7 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
         await ctx.recorder.run_updated(run_id, status="superseded", review_id=review_id)
         await ctx.recorder.audit("review_superseded_after_publish", {"review_id": review_id}, run_id=run_id)
         return {"status": "superseded", "llm_usage": usage}
-    if obsolete and withdraws and await _withdraw(ctx, pr, obsolete, by=review_id, run_id=run_id):
+    if obsolete and not obstacle and await _withdraw(ctx, pr, obsolete, by=review_id, run_id=run_id):
         notes.append(
             "An earlier review by this app still requests changes and could not be dismissed automatically; "
             "a maintainer can dismiss it."
