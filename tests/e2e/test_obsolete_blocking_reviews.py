@@ -192,13 +192,38 @@ async def test_a_github_call_that_hangs_does_not_hold_the_review_back(
         await asyncio.sleep(3600)
 
     monkeypatch.setattr(gh, call, hang)
-    monkeypatch.setattr(synthesizer, "WITHDRAWAL_CALL_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(synthesizer, "WITHDRAWAL_LISTING_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(synthesizer, "WITHDRAWAL_BUDGET_S", 0.01)
     gh.push("acme", "shop", 7, FIXED)
     result = await _review(settings, gh, recorder, graph, run_id="run-again")
 
     assert result["status"] == "completed" and gh.reviews[-1]["event"] == "COMMENT"
     assert gh.check_runs[result["check_run_id"]]["conclusion"] == "success"
     assert blocking["state"] == "CHANGES_REQUESTED"
+
+
+async def test_all_the_dismissals_share_one_time_budget(settings, blocked: Blocked, monkeypatch) -> None:
+    gh, recorder, graph, blocking = blocked
+    gh.push("acme", "shop", 7, {**HEAD, "notes.py": "x = 1\n"})
+    await _review(settings, gh, recorder, graph, run_id="run-second", approve="publish", **_vulnerable())
+    earlier = [review["id"] for review in gh.reviews]
+    attempted: list[int] = []
+
+    async def hang(_owner: str, _repo: str, _number: int, review_id: int, _message: str) -> None:
+        attempted.append(review_id)
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(gh, "dismiss_review", hang)
+    monkeypatch.setattr(synthesizer, "WITHDRAWAL_BUDGET_S", 0.01)
+    gh.push("acme", "shop", 7, FIXED)
+    result = await _review(settings, gh, recorder, graph, run_id="run-again")
+
+    # Many hanging dismissals, one after another, would use up the time the node has to finish the Check Run.
+    assert attempted == earlier[:1], "once the budget is spent the next dismissal must not start"
+    assert result["status"] == "completed"
+    check = gh.check_runs[result["check_run_id"]]
+    assert check["conclusion"] == "success" and "could not be dismissed automatically" in check["output"]["summary"]
+    assert _audited(recorder, "review_dismissal_failed") == [({"review_ids": earlier}, "run-again")]
 
 
 async def test_a_review_with_nothing_to_withdraw_says_nothing_about_it(settings) -> None:

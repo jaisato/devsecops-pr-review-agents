@@ -34,8 +34,10 @@ ANNOTATION_BATCH = 50
 MAX_GAPS_LISTED = 5
 # The state GitHub gives a REQUEST_CHANGES review: it blocks merging until it is dismissed.
 BLOCKING_REVIEW_STATE = "CHANGES_REQUESTED"
-# Withdrawing earlier reviews is optional: its GitHub calls must not use up the time the node has to publish.
-WITHDRAWAL_CALL_TIMEOUT_S = 20.0
+# Withdrawing earlier reviews is optional: its GitHub calls must leave the node the time it needs to publish the
+# review and close the Check Run. One limit for the listing, one for all the dismissals together.
+WITHDRAWAL_LISTING_TIMEOUT_S = 20.0
+WITHDRAWAL_BUDGET_S = 30.0
 
 
 # API fields that must reach GitHub verbatim: values chosen by the PR author must not be able to turn
@@ -135,7 +137,7 @@ async def _blocking_reviews_by_this_app(ctx: ReviewContext, pr: PullRequestRef) 
     bot = f"{ctx.settings.github_app_slug}[bot]".lower()
     try:
         reviews = await asyncio.wait_for(
-            ctx.github.list_reviews(pr.owner, pr.repo, pr.number), WITHDRAWAL_CALL_TIMEOUT_S
+            ctx.github.list_reviews(pr.owner, pr.repo, pr.number), WITHDRAWAL_LISTING_TIMEOUT_S
         )
     except Exception as exc:  # optional step: the review itself must still be published
         log.warning("reviews_not_listed", error=exc.__class__.__name__, detail=str(exc)[:300])
@@ -149,22 +151,24 @@ async def _blocking_reviews_by_this_app(ctx: ReviewContext, pr: PullRequestRef) 
 
 
 async def _withdraw(ctx: ReviewContext, pr: PullRequestRef, obsolete: list[int], *, by: int, run_id: str) -> list[int]:
-    """Dismiss this app's obsolete blocking reviews; the ones GitHub refused to dismiss are returned."""
+    """Dismiss this app's obsolete blocking reviews; the ones that are still blocking are returned."""
     dismissed: list[int] = []
-    refused: list[int] = []
     message = f"Superseded by the review of {pr.head_sha[:7]}, which no longer requests changes."
-    for review_id in obsolete:
-        try:
-            await asyncio.wait_for(
-                ctx.github.dismiss_review(pr.owner, pr.repo, pr.number, review_id, message), WITHDRAWAL_CALL_TIMEOUT_S
-            )
-        except Exception as exc:  # the new review is already published: a refusal must not fail the run
-            log.warning(
-                "review_not_dismissed", review_id=review_id, error=exc.__class__.__name__, detail=str(exc)[:300]
-            )
-            refused.append(review_id)
-        else:
-            dismissed.append(review_id)
+    try:
+        # One budget for the whole loop: per-call limits would add up with every review that hangs.
+        async with asyncio.timeout(WITHDRAWAL_BUDGET_S):
+            for review_id in obsolete:
+                try:
+                    await ctx.github.dismiss_review(pr.owner, pr.repo, pr.number, review_id, message)
+                except Exception as exc:  # the new review is already published: a refusal must not fail the run
+                    log.warning(
+                        "review_not_dismissed", review_id=review_id, error=exc.__class__.__name__, detail=str(exc)[:300]
+                    )
+                else:
+                    dismissed.append(review_id)
+    except TimeoutError:
+        log.warning("review_withdrawal_timed_out", pending=len(obsolete) - len(dismissed))
+    refused = [review_id for review_id in obsolete if review_id not in dismissed]
     if dismissed:
         await ctx.recorder.audit("review_dismissed", {"review_ids": dismissed, "superseded_by": by}, run_id=run_id)
     if refused:
