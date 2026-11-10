@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from langgraph.runtime import Runtime
 
 from prreview import __version__
+from prreview.config import Settings
 from prreview.diff.parser import parse_patch
-from prreview.domain.models import CheckConclusion, Finding, ReviewEvent, Severity
+from prreview.domain.models import CheckConclusion, Finding, PullRequestRef, ReviewEvent, Severity
 from prreview.github.render import (
     AI_DISCLOSURE,
     annotation,
@@ -30,6 +32,10 @@ from prreview.repo_config import RepoConfig
 log = get_logger(__name__)
 ANNOTATION_BATCH = 50
 MAX_GAPS_LISTED = 5
+# The state GitHub gives a REQUEST_CHANGES review: it blocks merging until it is dismissed.
+BLOCKING_REVIEW_STATE = "CHANGES_REQUESTED"
+# Withdrawing earlier reviews is optional: its GitHub calls must not use up the time the node has to publish.
+WITHDRAWAL_CALL_TIMEOUT_S = 20.0
 
 
 # API fields that must reach GitHub verbatim: values chosen by the PR author must not be able to turn
@@ -109,6 +115,61 @@ def _apply_approval(state: ReviewState, findings: list[Finding]) -> tuple[list[F
         else:
             notes.append(f"Publication approved by {actor}.")
     return findings, event, notes
+
+
+def results_may_be_partial(state: ReviewState, settings: Settings) -> bool:
+    """Whether this review may have missed something: the cases in which it says so in its own notes."""
+    scratch = state.get("scratchpad", {})
+    return bool(
+        state.get("errors")
+        or scratch.get("coverage_gaps")
+        or scratch.get("injection_suspected")
+        or scratch.get("prompt_injection_detected")
+        # The budget ran out. With the LLM disabled by configuration, static analysis is the whole review.
+        or (state.get("mode") == "sast_only" and settings.llm_provider != "none")
+    )
+
+
+async def _blocking_reviews_by_this_app(ctx: ReviewContext, pr: PullRequestRef) -> list[int]:
+    """This app's earlier reviews that still request changes. An unknown answer withdraws nothing."""
+    bot = f"{ctx.settings.github_app_slug}[bot]".lower()
+    try:
+        reviews = await asyncio.wait_for(
+            ctx.github.list_reviews(pr.owner, pr.repo, pr.number), WITHDRAWAL_CALL_TIMEOUT_S
+        )
+    except Exception as exc:  # optional step: the review itself must still be published
+        log.warning("reviews_not_listed", error=exc.__class__.__name__, detail=str(exc)[:300])
+        return []
+    return [
+        int(review["id"])
+        for review in reviews
+        if review.get("state") == BLOCKING_REVIEW_STATE
+        and str((review.get("user") or {}).get("login", "")).lower() == bot
+    ]
+
+
+async def _withdraw(ctx: ReviewContext, pr: PullRequestRef, obsolete: list[int], *, by: int, run_id: str) -> list[int]:
+    """Dismiss this app's obsolete blocking reviews; the ones GitHub refused to dismiss are returned."""
+    dismissed: list[int] = []
+    refused: list[int] = []
+    message = f"Superseded by the review of {pr.head_sha[:7]}, which no longer requests changes."
+    for review_id in obsolete:
+        try:
+            await asyncio.wait_for(
+                ctx.github.dismiss_review(pr.owner, pr.repo, pr.number, review_id, message), WITHDRAWAL_CALL_TIMEOUT_S
+            )
+        except Exception as exc:  # the new review is already published: a refusal must not fail the run
+            log.warning(
+                "review_not_dismissed", review_id=review_id, error=exc.__class__.__name__, detail=str(exc)[:300]
+            )
+            refused.append(review_id)
+        else:
+            dismissed.append(review_id)
+    if dismissed:
+        await ctx.recorder.audit("review_dismissed", {"review_ids": dismissed, "superseded_by": by}, run_id=run_id)
+    if refused:
+        await ctx.recorder.audit("review_dismissal_failed", {"review_ids": refused}, run_id=run_id)
+    return refused
 
 
 async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> dict[str, Any]:
@@ -242,6 +303,15 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
         listed = "; ".join(gaps[:MAX_GAPS_LISTED])
         more = f"; and {len(gaps) - MAX_GAPS_LISTED} more" if len(gaps) > MAX_GAPS_LISTED else ""
         notes.append(f"Partial coverage, not shown to the AI security agent: {listed}{more}.")
+    # GitHub keeps a "changes requested" review blocking until it is dismissed, whatever is reviewed later. A review
+    # that no longer requests changes withdraws this app's earlier ones, unless it may have missed their findings.
+    obsolete = [] if event is ReviewEvent.REQUEST_CHANGES else await _blocking_reviews_by_this_app(ctx, pr)
+    withdraws = not results_may_be_partial(state, settings)
+    if obsolete and not withdraws:
+        notes.append(
+            "An earlier review by this app still requests changes. It was left in place because the results of this "
+            "run may be partial; a maintainer can dismiss it once its findings are resolved."
+        )
     trace_url = ctx.langfuse_trace_url if (not pr.private and settings.langfuse_public_traces) else None
     run_url = f"{settings.public_base_url.rstrip('/')}/runs/{run_id}"
     models = sorted({u["model"] for u in [*state.get("llm_usage", []), *usage]})
@@ -325,6 +395,11 @@ async def synthesizer(state: ReviewState, runtime: Runtime[ReviewContext]) -> di
         await ctx.recorder.run_updated(run_id, status="superseded", review_id=review_id)
         await ctx.recorder.audit("review_superseded_after_publish", {"review_id": review_id}, run_id=run_id)
         return {"status": "superseded", "llm_usage": usage}
+    if obsolete and withdraws and await _withdraw(ctx, pr, obsolete, by=review_id, run_id=run_id):
+        notes.append(
+            "An earlier review by this app still requests changes and could not be dismissed automatically; "
+            "a maintainer can dismiss it."
+        )
 
     decision = state.get("decision") or ReviewDecision()
     conclusion = decision.conclusion

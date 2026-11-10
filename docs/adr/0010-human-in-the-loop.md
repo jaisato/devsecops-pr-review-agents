@@ -12,5 +12,12 @@ that run; stale or replayed answers are rejected before resuming. Before publish
 (newer commits supersede the review) and kill switches are honoured; it is checked again right after publishing and a
 blocking review that raced with a new push is dismissed.
 
+GitHub keeps a "changes requested" review blocking until it is dismissed, whatever is reviewed afterwards. A published
+review of the current head that does not request changes therefore dismisses this app's earlier blocking reviews of
+the pull request (`review_dismissed` in the audit log). A review whose results may be partial leaves them in place
+and says so: non-fatal errors, coverage gaps, suspected prompt injection, or static analysis only because the LLM
+budget ran out. Reviews by people or by other apps are never touched.
+
 ## Consequences
-Critical verdicts are never published automatically; the bot never approves pull requests.
+Critical verdicts are never published automatically; the bot never approves pull requests. It withdraws only its own
+change requests, and only on the strength of a complete review of the current head.
