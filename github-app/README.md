@@ -9,11 +9,13 @@ which makes the configuration reproducible (create one app for `dev` and one for
 |---|---|---|
 | Contents | read | Fetch changed files, the base-branch config and the repository tarball for the sandbox |
 | Metadata | read | Mandatory; also used to check a commenter's permission before accepting approvals |
-| Pull requests | write | List changed files and publish the review (inline comments, suggestions) |
+| Pull requests | write | List changed files, publish the review (inline comments, suggestions) and dismiss the app's own change requests once a later review no longer makes them |
 | Checks | write | Report progress, annotations and the human-approval buttons (`requested_action`) |
 | Issues | read | Required by GitHub to receive `issue_comment` events (`/ai-review` commands) |
 
 The app never requests write access to code, never pushes commits and never approves pull requests.
+If the base branch restricts who can dismiss pull request reviews, add the app to that list. Otherwise its obsolete
+change requests have to be dismissed by hand, and the Check Run says so.
 `installation` events are always delivered to GitHub Apps and do not need to be listed.
 
 ## Steps

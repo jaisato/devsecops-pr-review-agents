@@ -18,7 +18,9 @@ from prreview.diff.lines import split_lines
 from prreview.diff.parser import parse_patch
 from prreview.github.gateway import GitHubError
 
-REVIEW_EVENTS = frozenset({"APPROVE", "REQUEST_CHANGES", "COMMENT"})
+# The event a review is submitted with -> the state GitHub then reports for it.
+REVIEW_STATES = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}
+REVIEW_EVENTS = frozenset(REVIEW_STATES)
 
 
 class UnprocessableEntityError(GitHubError):
@@ -63,6 +65,11 @@ class FakeGitHub:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.after_review_hooks: list[Any] = []
 
+    @property
+    def bot_login(self) -> str:
+        """Who signs the app's reviews: the App slug (``PRREVIEW_GITHUB_APP_SLUG``) followed by ``[bot]``."""
+        return "devsecops-pr-review[bot]"
+
     # ------------------------------------------------------------------ setup helpers
     def add_repo(self, owner: str, name: str, *, repo_id: int | None = None, private: bool = False) -> FakeRepo:
         repo = FakeRepo(owner=owner, name=name, repo_id=repo_id or next(self._ids), private=private)
@@ -91,6 +98,25 @@ class FakeGitHub:
         pr = FakePullRequest(number=number, base_sha=base_sha, head_sha=head_sha, title=title, body=body, author=author)
         repo.pulls[number] = pr
         return pr
+
+    def add_review(
+        self, owner: str, name: str, number: int, *, login: str, state: str = "CHANGES_REQUESTED", kind: str = "User"
+    ) -> int:
+        """A review by someone else: a human reviewer or another app."""
+        pr = self._repo(owner, name).pulls[number]
+        review_id = next(self._ids)
+        self.reviews.append(
+            {
+                "id": review_id,
+                "repo": f"{owner}/{name}",
+                "number": number,
+                "user": {"login": login, "type": kind},
+                "state": state,
+                "commit_id": pr.head_sha,
+                "body": "",
+            }
+        )
+        return review_id
 
     def push(self, owner: str, name: str, number: int, head_files: dict[str, str]) -> str:
         repo = self._repo(owner, name)
@@ -192,7 +218,16 @@ class FakeGitHub:
     async def create_review(self, owner: str, repo: str, number: int, payload: dict[str, Any]) -> int:
         await self._validate_review(owner, repo, number, payload)
         review_id = next(self._ids)
-        self.reviews.append({"id": review_id, "repo": f"{owner}/{repo}", "number": number, **payload})
+        self.reviews.append(
+            {
+                "id": review_id,
+                "repo": f"{owner}/{repo}",
+                "number": number,
+                "user": {"login": self.bot_login, "type": "Bot"},
+                "state": REVIEW_STATES.get(payload.get("event") or "", "PENDING"),
+                **payload,
+            }
+        )
         for hook in self.after_review_hooks:
             hook(owner, repo, number)
         return review_id
@@ -220,6 +255,14 @@ class FakeGitHub:
             if start is not None and (not isinstance(start, int) or start > line or not lines.same_hunk(start, line)):
                 raise UnprocessableEntityError("422: start_line must be part of the same hunk as the line")
 
+    async def list_reviews(self, owner: str, repo: str, number: int) -> list[dict[str, Any]]:
+        self._repo(owner, repo)
+        return [
+            {key: review.get(key) for key in ("id", "user", "state", "commit_id", "body")}
+            for review in self.reviews
+            if review["repo"] == f"{owner}/{repo}" and review["number"] == number
+        ]
+
     async def create_issue_comment(self, owner: str, repo: str, number: int, body: str) -> int:
         comment_id = next(self._ids)
         self.comments.append({"id": comment_id, "repo": f"{owner}/{repo}", "number": number, "body": body})
@@ -228,6 +271,7 @@ class FakeGitHub:
     async def dismiss_review(self, owner: str, repo: str, number: int, review_id: int, message: str) -> None:
         for review in self.reviews:
             if review["id"] == review_id:
+                review["state"] = "DISMISSED"
                 review["dismissed"] = message
 
     async def get_permission(self, owner: str, repo: str, username: str) -> str:

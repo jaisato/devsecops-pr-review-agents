@@ -21,7 +21,7 @@ from typing import Any
 
 from prreview.devtools.github_sim.cases import validate_snapshot
 from prreview.devtools.github_sim.config import SimSettings
-from prreview.github.fake import FakeGitHub, FakePullRequest, FakeRepo, _patch
+from prreview.github.fake import REVIEW_STATES, FakeGitHub, FakePullRequest, FakeRepo, _patch
 
 DEFAULT_BRANCH = "main"
 TOKEN_TTL = timedelta(hours=1)
@@ -32,7 +32,6 @@ CHECK_CONCLUSIONS = frozenset(
 )
 ANNOTATION_LEVELS = frozenset({"notice", "warning", "failure"})
 ANNOTATION_FIELDS = ("path", "start_line", "end_line", "annotation_level", "message")
-REVIEW_STATES = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}
 # role_name -> the legacy "permission" field of the collaborator permission endpoint
 LEGACY_PERMISSION = {
     "admin": "admin",
@@ -453,6 +452,14 @@ class SimGitHub(FakeGitHub):
         if details:
             data.update({"event": record["event"], "comments": record["comments"], "dismissed": record["dismissed"]})
         return data
+
+    def reviews_json(self, owner: str, name: str, number: int) -> list[dict[str, Any]]:
+        self.pull(owner, name, number)
+        return [
+            self.review_json(record)
+            for record in self.reviews
+            if record["repo"] == f"{owner}/{name}" and record["number"] == number
+        ]
 
     def comment_json(self, record: dict[str, Any]) -> dict[str, Any]:
         return {

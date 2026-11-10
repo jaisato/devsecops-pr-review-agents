@@ -320,6 +320,11 @@ async def test_githubkit_gateway_speaks_the_rest_api():
             return githubkit_http.Response(
                 200, json=[{"filename": f"f{page}-{i}"} for i in range(100 if page == 1 else 3)]
             )
+        if path == "/repos/acme/shop/pulls/7/reviews" and method == "GET":
+            page = int(request.url.params["page"])
+            return githubkit_http.Response(
+                200, json=[{"id": page * 1000 + i, "state": "COMMENTED"} for i in range(100 if page == 1 else 2)]
+            )
         if path.startswith("/repos/acme/shop/contents/"):
             name = path.rsplit("/", 1)[-1]
             bodies = {"a.py": b"print('hi')\n", "big.bin": b"x" * (2 * 1024 * 1024 + 1), "img.png": b"\x89PNG\x00\x00"}
@@ -337,6 +342,8 @@ async def test_githubkit_gateway_speaks_the_rest_api():
     gh = _github(handler)
     assert (await gh.get_pull_request("acme", "shop", 7))["number"] == 7
     assert len(await gh.list_pull_request_files("acme", "shop", 7)) == 103
+    reviews = await gh.list_reviews("acme", "shop", 7)
+    assert len(reviews) == 102 and reviews[-1]["id"] == 2001
     assert await gh.get_file_text("acme", "shop", "a.py", "main") == "print('hi')\n"
     assert await gh.get_file_text("acme", "shop", "missing.py", "main") is None
     assert await gh.get_file_text("acme", "shop", "big.bin", "main") is None

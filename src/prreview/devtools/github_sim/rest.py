@@ -50,6 +50,19 @@ def installation_token(request: Request) -> int:
 Installation = Annotated[int, Depends(installation_token)]
 
 
+def _page(request: Request, items: list[dict[str, Any]], per_page: int, page: int) -> JSONResponse:
+    """One page of a list, with the ``Link`` header GitHub clients follow."""
+    per_page, page = min(max(per_page, 1), 100), max(page, 1)
+    last = max((len(items) + per_page - 1) // per_page, 1)
+    batch = items[(page - 1) * per_page : page * per_page]
+    rels = ([("prev", page - 1), ("first", 1)] if page > 1 else []) + (
+        [("next", page + 1), ("last", last)] if page < last else []
+    )
+    base = str(request.url.replace(query=""))
+    links = [f'<{base}?{urlencode({"per_page": per_page, "page": target})}>; rel="{rel}"' for rel, target in rels]
+    return JSONResponse(batch, headers={"Link": ", ".join(links)} if links else None)
+
+
 @router.post("/app/installations/{installation_id}/access_tokens", status_code=201)
 async def create_installation_token(installation_id: int, request: Request) -> dict[str, Any]:
     sim = _sim(request)
@@ -84,16 +97,7 @@ async def get_pull_request(owner: str, repo: str, number: int, request: Request,
 async def list_pull_request_files(
     owner: str, repo: str, number: int, request: Request, _: Installation, per_page: int = 30, page: int = 1
 ) -> JSONResponse:
-    files = await _sim(request).list_pull_request_files(owner, repo, number)
-    per_page, page = min(max(per_page, 1), 100), max(page, 1)
-    last = max((len(files) + per_page - 1) // per_page, 1)
-    batch = files[(page - 1) * per_page : page * per_page]
-    rels = ([("prev", page - 1), ("first", 1)] if page > 1 else []) + (
-        [("next", page + 1), ("last", last)] if page < last else []
-    )
-    base = str(request.url.replace(query=""))
-    links = [f'<{base}?{urlencode({"per_page": per_page, "page": target})}>; rel="{rel}"' for rel, target in rels]
-    return JSONResponse(batch, headers={"Link": ", ".join(links)} if links else None)
+    return _page(request, await _sim(request).list_pull_request_files(owner, repo, number), per_page, page)
 
 
 @router.get("/repos/{owner}/{repo}/contents/{path:path}")
@@ -177,6 +181,13 @@ async def create_review(
     sim = _sim(request)
     review_id = await sim.create_review(owner, repo, number, payload)
     return sim.review_json(sim.review(owner, repo, number, review_id))
+
+
+@router.get("/repos/{owner}/{repo}/pulls/{number}/reviews")
+async def list_reviews(
+    owner: str, repo: str, number: int, request: Request, _: Installation, per_page: int = 30, page: int = 1
+) -> JSONResponse:
+    return _page(request, _sim(request).reviews_json(owner, repo, number), per_page, page)
 
 
 @router.put("/repos/{owner}/{repo}/pulls/{number}/reviews/{review_id}/dismissals")

@@ -15,6 +15,7 @@ from prreview.github.gateway import GitHubError
 MAX_TARBALL_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_PR_FILES = 3000
+MAX_PR_REVIEWS = 1000
 ARCHIVE_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 
@@ -43,21 +44,21 @@ class GitHubKitGateway:
         resp = await self.gh.arequest("GET", f"/repos/{owner}/{repo}/pulls/{number}")
         return resp.json()
 
-    async def list_pull_request_files(self, owner: str, repo: str, number: int) -> list[dict[str, Any]]:
-        files: list[dict[str, Any]] = []
+    async def _pages(self, path: str, limit: int) -> list[dict[str, Any]]:
+        """A paginated list, read page by page until it ends or holds ``limit`` items."""
+        items: list[dict[str, Any]] = []
         page = 1
-        while len(files) < MAX_PR_FILES:
-            resp = await self.gh.arequest(
-                "GET",
-                f"/repos/{owner}/{repo}/pulls/{number}/files",
-                params={"per_page": 100, "page": page},
-            )
+        while len(items) < limit:
+            resp = await self.gh.arequest("GET", path, params={"per_page": 100, "page": page})
             batch = resp.json()
-            files.extend(batch)
+            items.extend(batch)
             if len(batch) < 100:
                 break
             page += 1
-        return files
+        return items
+
+    async def list_pull_request_files(self, owner: str, repo: str, number: int) -> list[dict[str, Any]]:
+        return await self._pages(f"/repos/{owner}/{repo}/pulls/{number}/files", MAX_PR_FILES)
 
     async def get_file_text(self, owner: str, repo: str, path: str, ref: str) -> str | None:
         try:
@@ -117,6 +118,10 @@ class GitHubKitGateway:
     async def create_review(self, owner: str, repo: str, number: int, payload: dict[str, Any]) -> int:
         resp = await self.gh.arequest("POST", f"/repos/{owner}/{repo}/pulls/{number}/reviews", json=payload)
         return int(resp.json()["id"])
+
+    async def list_reviews(self, owner: str, repo: str, number: int) -> list[dict[str, Any]]:
+        # Oldest first: past the limit the newest reviews go unseen, which can keep a block but never lift one.
+        return await self._pages(f"/repos/{owner}/{repo}/pulls/{number}/reviews", MAX_PR_REVIEWS)
 
     async def create_issue_comment(self, owner: str, repo: str, number: int, body: str) -> int:
         resp = await self.gh.arequest("POST", f"/repos/{owner}/{repo}/issues/{number}/comments", json={"body": body})

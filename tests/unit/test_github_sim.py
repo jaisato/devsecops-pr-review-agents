@@ -357,10 +357,14 @@ async def test_reviews_validate_inline_positions_and_dismissals(sim):
             await gateway.create_review(OWNER, REPO, 1, payload)
 
     commented = await gateway.create_review(OWNER, REPO, 1, {"event": "COMMENT", "body": "fyi"})
+    listed = await gateway.list_reviews(OWNER, REPO, 1)
+    assert [(r["id"], r["state"]) for r in listed] == [(review_id, "CHANGES_REQUESTED"), (commented, "COMMENTED")]
+    assert {r["user"]["login"] for r in listed} == {"devsecops-pr-review[bot]"}
     with pytest.raises(RequestFailed) as cannot:
         await gateway.dismiss_review(OWNER, REPO, 1, commented, "stale")
     assert cannot.value.response.status_code == 422
     await gateway.dismiss_review(OWNER, REPO, 1, review_id, "Superseded by a newer commit")
+    assert [r["state"] for r in await gateway.list_reviews(OWNER, REPO, 1)] == ["DISMISSED", "COMMENTED"]
     dismissed = next(
         r for r in (await control.get(f"/_sim/pulls/{OWNER}/{REPO}/1")).json()["reviews"] if r["id"] == review_id
     )
@@ -370,6 +374,10 @@ async def test_reviews_validate_inline_positions_and_dismissals(sim):
     auth = {"Authorization": f"token {await _token(control)}"}
     empty = await control.put(f"/repos/{OWNER}/{REPO}/pulls/1/reviews/{review_id}/dismissals", json={}, headers=auth)
     assert empty.status_code == 422
+    second_page = await control.get(f"/repos/{OWNER}/{REPO}/pulls/1/reviews?per_page=1&page=2", headers=auth)
+    assert [r["id"] for r in second_page.json()] == [commented]
+    assert 'rel="prev"' in second_page.headers["link"] and 'rel="next"' not in second_page.headers["link"]
+    assert (await control.get(f"/repos/{OWNER}/{REPO}/pulls/99/reviews", headers=auth)).status_code == 404
 
 
 async def test_comments_and_collaborator_permissions(sim):
