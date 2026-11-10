@@ -11,3 +11,8 @@ updates:
   - package-ecosystem: docker
     directories: ["/", "/sandbox_images/tools", "/sandbox_images/python", "/sandbox_images/node"]
     schedule: {interval: weekly}
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
